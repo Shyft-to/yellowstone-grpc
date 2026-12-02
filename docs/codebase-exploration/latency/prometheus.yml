@@ -1,0 +1,10 @@
+# Scrapes the plugin (`prometheus.address` in the plugin config) and the latency client.
+global:
+  scrape_interval: 5s
+scrape_configs:
+  - job_name: yellowstone-plugin
+    static_configs:
+      - targets: ["127.0.0.1:8999"]
+  - job_name: yellowstone-latency-client
+    static_configs:
+      - targets: ["127.0.0.1:9101"]

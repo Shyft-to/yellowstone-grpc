@@ -1,0 +1,596 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Yellowstone gRPC — Performance Architecture Explorer</title>
+<style>
+:root{
+  --bg:#f7f7f5;--panel:#ffffff;--ink:#1d1f23;--muted:#5f6670;--line:#e2e3e0;--soft:#f0f1ee;
+  --accent:#2f5bd3;--accent-soft:#e7edfb;--ok:#1f7a4d;--ok-soft:#e3f3ea;--warn:#9a5b00;--warn-soft:#fbf0dc;
+  --bad:#b3261e;--bad-soft:#fbe4e2;--hyp:#6b4fbb;--hyp-soft:#efeafb;
+  --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  --sans:system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+}
+@media (prefers-color-scheme:dark){:root{
+  --bg:#15171a;--panel:#1d2024;--ink:#e7e8ea;--muted:#9aa1ab;--line:#2e3237;--soft:#24282d;
+  --accent:#7aa2ff;--accent-soft:#22304f;--ok:#5fcf98;--ok-soft:#1c3328;--warn:#f0b35a;--warn-soft:#3a2d17;
+  --bad:#ff8a80;--bad-soft:#3d2120;--hyp:#b9a2ff;--hyp-soft:#2c2545;
+}}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%}
+body{font:14px/1.5 var(--sans);background:var(--bg);color:var(--ink);display:flex}
+a{color:var(--accent)}
+code,.mono{font-family:var(--mono);font-size:12.5px}
+code{background:var(--soft);padding:1px 5px;border-radius:4px}
+nav#side{width:248px;flex:none;background:var(--panel);border-right:1px solid var(--line);height:100vh;position:sticky;top:0;display:flex;flex-direction:column}
+nav#side .brand{padding:18px 18px 10px;font-weight:650;font-size:15px;line-height:1.3}
+nav#side .brand small{display:block;font-weight:400;color:var(--muted);font-size:12px;margin-top:4px}
+nav#side .search{padding:6px 14px 12px}
+nav#side input{width:100%;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink);font:inherit}
+nav#side ul{list-style:none;margin:0;padding:4px 8px;overflow:auto;flex:1}
+nav#side li button{all:unset;display:block;width:100%;box-sizing:border-box;padding:8px 12px;border-radius:7px;cursor:pointer;color:var(--ink)}
+nav#side li button:hover{background:var(--soft)}
+nav#side li button[aria-current="page"]{background:var(--accent-soft);color:var(--accent);font-weight:600}
+nav#side li button:focus-visible{outline:2px solid var(--accent)}
+nav#side .foot{padding:12px 18px;color:var(--muted);font-size:12px;border-top:1px solid var(--line)}
+main{flex:1;min-width:0;padding:28px 36px 80px;max-width:1240px}
+h1{font-size:24px;margin:0 0 4px}
+h2{font-size:18px;margin:28px 0 10px}
+h3{font-size:15px;margin:18px 0 8px}
+p.lead{color:var(--muted);margin:0 0 18px;max-width:820px}
+section.view{display:none}
+section.view.active{display:block}
+.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:12px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px 16px}
+.card .k{color:var(--muted);font-size:12px}
+.card .v{font-size:22px;font-weight:650;margin-top:2px}
+.card .d{font-size:12.5px;color:var(--muted);margin-top:4px}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:16px 18px;margin:12px 0}
+table{border-collapse:collapse;width:100%;font-size:13px}
+th,td{text-align:left;vertical-align:top;padding:7px 9px;border-bottom:1px solid var(--line)}
+th{font-weight:600;color:var(--muted);font-size:12px;position:sticky;top:0;background:var(--panel)}
+.tbl{background:var(--panel);border:1px solid var(--line);border-radius:10px;overflow:auto;max-height:640px}
+.tag{display:inline-block;font-size:11px;font-weight:600;padding:1px 7px;border-radius:999px;white-space:nowrap}
+.t-ver{background:var(--ok-soft);color:var(--ok)}
+.t-hyp{background:var(--hyp-soft);color:var(--hyp)}
+.t-pro{background:var(--accent-soft);color:var(--accent)}
+.t-warn{background:var(--warn-soft);color:var(--warn)}
+.t-bad{background:var(--bad-soft);color:var(--bad)}
+.t-mut{background:var(--soft);color:var(--muted)}
+.row{display:flex;gap:16px;flex-wrap:wrap}
+.grow{flex:1;min-width:300px}
+.filters{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0 12px}
+.chip{all:unset;cursor:pointer;padding:4px 11px;border:1px solid var(--line);border-radius:999px;font-size:12.5px;background:var(--panel)}
+.chip[aria-pressed="true"]{background:var(--accent);border-color:var(--accent);color:#fff}
+.chip:focus-visible{outline:2px solid var(--accent)}
+svg text{font-family:var(--sans);fill:var(--ink)}
+.diagram{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:10px;overflow:auto}
+.node rect{fill:var(--panel);stroke:var(--line);stroke-width:1.2}
+.node.sel rect{stroke:var(--accent);stroke-width:2.2}
+.node{cursor:pointer}
+.node:hover rect{stroke:var(--accent)}
+.node .sub{fill:var(--muted);font-size:11px}
+.edge{stroke:var(--muted);stroke-width:1.3;fill:none}
+.edgelbl{font-size:10.5px;fill:var(--muted)}
+.zone{fill:var(--soft);stroke:none}
+.zonelbl{font-size:11px;fill:var(--muted);font-weight:600;letter-spacing:.02em}
+.detail{background:var(--panel);border:1px solid var(--line);border-left:3px solid var(--accent);border-radius:10px;padding:14px 18px;margin-top:12px}
+.detail dl{display:grid;grid-template-columns:150px 1fr;gap:6px 14px;margin:8px 0 0}
+.detail dt{color:var(--muted);font-size:12.5px}
+.detail dd{margin:0}
+.tree ul{list-style:none;margin:0;padding-left:18px}
+.tree>ul{padding-left:0}
+.tree li{margin:1px 0}
+.tree .dir{font-weight:600;cursor:pointer;user-select:none}
+.tree .dir::before{content:"▸ ";color:var(--muted)}
+.tree .dir.open::before{content:"▾ "}
+.tree .file{cursor:pointer;padding:1px 6px;border-radius:5px;display:inline-block}
+.tree .file:hover,.tree .file.sel{background:var(--accent-soft)}
+.tree .hot{color:var(--bad);font-size:11px;margin-left:6px}
+.bar{height:8px;border-radius:4px;background:var(--soft);overflow:hidden;margin-top:6px}
+.bar>span{display:block;height:100%;background:var(--accent)}
+.steps{counter-reset:s;list-style:none;padding:0;margin:0}
+.steps li{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px 14px 12px 14px;margin:8px 0;display:flex;gap:12px}
+.steps li.done{opacity:.62}
+.steps input{margin-top:4px;width:16px;height:16px;flex:none}
+.steps .body{flex:1}
+.steps .title{font-weight:600}
+.hl{background:var(--warn-soft)}
+.res{padding:10px 12px;border-bottom:1px solid var(--line);cursor:pointer}
+.res:hover{background:var(--soft)}
+.res .where{font-size:12px;color:var(--muted)}
+.timeline{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px}
+.tp{border:1px solid var(--line);border-radius:10px;padding:10px;background:var(--panel);cursor:pointer}
+.tp:hover,.tp.sel{border-color:var(--accent)}
+.tp .id{font-family:var(--mono);font-weight:700}
+.legend span{margin-right:10px}
+@media (max-width:860px){body{display:block}nav#side{position:static;width:auto;height:auto}nav#side ul{display:flex;flex-wrap:wrap}main{padding:18px}}
+</style>
+</head>
+<body>
+<nav id="side" aria-label="Sections">
+  <div class="brand">Yellowstone gRPC<small>Performance architecture explorer · commit 4c95bb8</small></div>
+  <div class="search"><input id="q" type="search" placeholder="Search files, functions, metrics…" aria-label="Search"></div>
+  <ul id="nav"></ul>
+  <div class="foot">Offline, self-contained. Facts read from source; latency figures are not measured yet.</div>
+</nav>
+<main id="main">
+
+<section class="view" id="v-dashboard">
+  <h1>Dashboard</h1>
+  <p class="lead">How a Solana event travels from an Agave Geyser callback to a gRPC client in the Yellowstone plugin, where latency can accumulate, and what is (and is not) measured today. Shyft <code>master</code> = upstream <code>rpcpool</code> <code>master</code> at this commit.</p>
+  <div class="cards" id="kpis"></div>
+  <h2>Latency pipeline (processed commitment)</h2>
+  <div class="diagram" id="miniPipe"></div>
+  <h2>Key findings</h2>
+  <div class="panel"><ol id="findings" style="margin:0;padding-left:20px"></ol></div>
+  <h2>Important crates</h2>
+  <div class="tbl"><table><thead><tr><th>Crate</th><th>Kind</th><th>Role</th></tr></thead><tbody id="crates"></tbody></table></div>
+  <h2>Investigation progress</h2>
+  <div class="tbl"><table><thead><tr><th>Stage</th><th>Status</th><th>Output</th></tr></thead><tbody id="progress"></tbody></table></div>
+</section>
+
+<section class="view" id="v-repo">
+  <h1>Repository explorer</h1>
+  <p class="lead">Expand folders; click a file to see its responsibility, important functions, connections and what to watch for. <span class="hot">●</span> marks files on the live hot path.</p>
+  <div class="row">
+    <div class="panel tree grow" id="tree" style="max-width:420px"></div>
+    <div class="grow" id="fileDetail"><div class="detail">Select a file.</div></div>
+  </div>
+</section>
+
+<section class="view" id="v-flow">
+  <h1>Execution flow</h1>
+  <p class="lead">Validator → client for one transaction at processed commitment. Click a stage for its code, thread/task, inputs, outputs and costs. Dashed arrows are async boundaries (wake + schedule).</p>
+  <div class="diagram" id="flowSvg"></div>
+  <div id="flowDetail"></div>
+  <h2>Block reconstruction branch</h2>
+  <div class="tbl"><table><thead><tr><th>#</th><th>Stage</th><th>Code</th></tr></thead><tbody id="brTbl"></tbody></table></div>
+</section>
+
+<section class="view" id="v-latency">
+  <h1>Latency explorer</h1>
+  <p class="lead">Measurement points adapted to the real code. Only <code>created_at</code> (≈T2, wall clock) exists today. Click a point for its definition and where it would be captured.</p>
+  <div class="legend" style="margin-bottom:8px"><span class="tag t-ver">exists</span><span class="tag t-warn">partial</span><span class="tag t-mut">not captured</span></div>
+  <div class="timeline" id="tps"></div>
+  <div id="tpDetail"></div>
+  <h2>Components</h2>
+  <div class="filters" id="ownerFilters"></div>
+  <div class="tbl"><table><thead><tr><th>Component</th><th>Formula</th><th>Owner</th><th>Clock</th><th>Proposed metric</th></tr></thead><tbody id="comps"></tbody></table></div>
+  <h2><code>created_at</code> caveats</h2>
+  <div class="tbl"><table><thead><tr><th>Message</th><th>What <code>client_now − created_at</code> really contains</th></tr></thead><tbody id="caveats"></tbody></table></div>
+</section>
+
+<section class="view" id="v-deps">
+  <h1>Dependency graph</h1>
+  <p class="lead">Module boundaries and the hot-path call relationships inside the plugin, plus cross-crate edges. Click a node to highlight its edges.</p>
+  <div class="diagram" id="depSvg"></div>
+  <div id="depDetail"></div>
+</section>
+
+<section class="view" id="v-filter">
+  <h1>Filtering explorer</h1>
+  <p class="lead">Every subscriber filters every message of its commitment in its own <code>client_loop</code> task: total cost ≈ subscribers × messages × filter cost. Costs below are reasoned, not measured.</p>
+  <div class="diagram" id="filterSvg"></div>
+  <div id="filterDetail"></div>
+  <h2>Account matching strategies</h2>
+  <div class="tbl"><table><thead><tr><th>Strategy</th><th>When chosen</th><th>Per account message</th></tr></thead><tbody id="strat"></tbody></table></div>
+  <h2>Performance-sensitive operations</h2>
+  <div class="tbl"><table><thead><tr><th>#</th><th>Operation</th><th>Evidence</th><th>Scales with</th><th>Status</th></tr></thead><tbody id="fops"></tbody></table></div>
+</section>
+
+<section class="view" id="v-perf">
+  <h1>Performance analysis</h1>
+  <p class="lead">Existing metrics, instrumentation gaps, suspected bottlenecks, optimization candidates and planned benchmarks.</p>
+  <div class="filters" id="perfTabs"></div>
+  <div id="perfBody"></div>
+</section>
+
+<section class="view" id="v-roadmap">
+  <h1>Reading roadmap</h1>
+  <p class="lead">Read the source in this order. Progress is saved in this browser.</p>
+  <div class="panel"><div id="rmCount"></div><div class="bar"><span id="rmBar" style="width:0"></span></div></div>
+  <ol class="steps" id="rm"></ol>
+</section>
+
+<section class="view" id="v-search">
+  <h1>Search</h1>
+  <p class="lead" id="searchLead">Type in the search box.</p>
+  <div class="panel" style="padding:0" id="results"></div>
+</section>
+
+</main>
+<script>
+"use strict";
+const $=s=>document.querySelector(s);
+const el=(t,a={},...c)=>{const e=document.createElement(t);for(const[k,v]of Object.entries(a)){if(k==="class")e.className=v;else if(k==="html")e.innerHTML=v;else if(k.startsWith("on"))e.addEventListener(k.slice(2),v);else e.setAttribute(k,v)}for(const x of c)if(x!=null)e.append(x);return e};
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const fmt=s=>esc(s).replace(/`([^`]+)`/g,"<code>$1</code>");
+const tag=(t)=>{const m={VERIFIED:"t-ver",HYPOTHESIS:"t-hyp",PROPOSED:"t-pro",EXISTING:"t-ver",DEAD:"t-bad",PARTIAL:"t-warn",NO:"t-mut",REJECTED:"t-bad"};return `<span class="tag ${m[t]||"t-mut"}">${esc(t)}</span>`};
+
+/* ================= DATA ================= */
+const NAV=[["dashboard","Dashboard"],["repo","Repository explorer"],["flow","Execution flow"],["latency","Latency explorer"],["deps","Dependency graph"],["filter","Filtering explorer"],["perf","Performance analysis"],["roadmap","Reading roadmap"],["search","Search"]];
+
+const KPIS=[
+ ["Async hops in plugin (processed)","3","callback→geyser_loop→client_loop→tonic"],
+ ["Duration metrics today","0","no histogram measures time"],
+ ["Timers on live path","0","every hop drains what is ready"],
+ ["Prometheus collectors","29","5 dead, 1 never registered"],
+ ["Default channel_capacity","250 000","broadcast: batches · subscriber: weight"],
+ ["Batch size (geyser_loop)","≤ 1024","split at seal-gated messages"],
+ ["tonic yield threshold","32 KiB","flush early when queue empty"],
+ ["Measured results","none yet","see benchmark plan B0–B8"]];
+
+const FINDINGS=[
+ "No latency is measured inside the plugin. `created_at` (wall clock, stamped in the callback after conversion) is the only timestamp, usable only by clients.",
+ "Processed path: callback → C1 unbounded mpsc → `geyser_loop` → C2 broadcast of `Arc<Vec<Message>>` → `client_loop` per subscriber (filter) → C5 weighted queue → tonic encode on the HTTP/2 connection task.",
+ "Filtering runs per subscriber per message (S × messages); encoding and compression run per subscriber; accounts/txs share a lazily filled pre-encoded cache.",
+ "Processed BlockMeta/Block/status wait for bank seal and Agave's Processed notification; confirmed/finalized content waits for consensus — their `now − created_at` is not Yellowstone latency.",
+ "Top suspects (unmeasured): per-subscriber filtering, HTTP/2 flow control (64 KiB defaults), per-subscriber encode/compression, Tokio scheduling across hops, tx conversion on `solTxStatusWrtr`.",
+ "Code observations: stale `encode_messages` doc comment; `AccountEncoder::pre_encode` only lazy; tx pre-encode race; `deshred_queue_size` not registered; per-message Prometheus label lookups."];
+
+const CRATES=[
+ ["yellowstone-grpc-geyser","cdylib + rlib","The plugin: callbacks, pipeline, block reconstruction, filters, gRPC server (~28k LOC)"],
+ ["yellowstone-grpc-proto","lib","geyser.proto / solana-storage.proto codegen; cuckoo filter; `account-data-as-bytes` feature"],
+ ["yellowstone-grpc-client","lib","Rust client; subscribe, builder, reconnect wrapper (inline, no extra tasks)"],
+ ["yellowstone-grpc-tools","lib","TCP/TLS incoming, auth service, rate limit, interceptors, bandwidth metering"],
+ ["yellowstone-grpc-client-nodejs","napi","Node bindings: Rust decode → re-encode → JS decode (not for latency work)"],
+ ["yellowstone-grpc-e2e-test","bin","End-to-end correctness scenarios against a cluster"]];
+
+const PROGRESS=[["1 Repository & architecture","done","01–04"],["2 Validator→client tracing","done","05, 12"],["3 Channels & sync boundaries","done","06"],["4 Filtering & delivery","done","09, 10"],["5 Serialization & streaming","done","10, 11"],["6 Metrics audit","done","13"],["7 Latency model","done","14"],["8 Instrumentation design","awaiting approval","15"],["9 Benchmark design","designed, not run","16"],["10 Bottlenecks & optimizations","hypotheses","18, 19"],["11 Markdown docs","done","01–21"],["12 HTML explorer","done","index.html"],["13 Verification","refs spot-checked","—"]];
+
+const FILES=[
+ {p:"yellowstone-grpc-geyser/src/plugin/entry.rs",loc:686,hot:1,role:"`impl GeyserPlugin for Plugin`. `on_load` builds the Tokio runtime and starts `GrpcService`; every callback converts to a `Message` and sends it.",fns:["Plugin::on_load","update_account_for_bank","notify_transaction_for_bank","update_bank_status","update_slot_status","notify_block_metadata_for_bank","notify_deshred_transaction","PluginInner::send_message"],con:["plugin/message.rs","grpc.rs","metrics.rs","stream.rs"],look:"Work done on Agave threads; channel per event; direct broadcasts from callbacks (lifecycle statuses, deshred)."},
+ {p:"yellowstone-grpc-geyser/src/plugin/message.rs",loc:893,hot:1,role:"Internal message types and `from_geyser` constructors; stamps `created_at`.",fns:["MessageAccountInfo::from_geyser","MessageTransactionInfo::from_geyser","MessageBlockMeta::from_geyser","MessageBlock::new","Message (enum)"],con:["convert_to.rs","filter/message.rs","block_reconstruction_v2.rs"],look:"Account data copy; deep tx conversion; `OnceLock` caches (`pre_encoded`, `token_owners_*`)."},
+ {p:"yellowstone-grpc-geyser/src/plugin/convert_to.rs",loc:433,hot:1,role:"Agave/SDK types → protobuf structs.",fns:["create_transaction","create_message","create_transaction_meta","create_token_balances","create_rewards_obj"],con:["plugin/message.rs"],look:"One `Vec<u8>` per pubkey, per-ix data, per-log `String` — allocations on `solTxStatusWrtr`."},
+ {p:"yellowstone-grpc-geyser/src/stream.rs",loc:384,hot:1,role:"`BatchStream`: drain an mpsc into a buffer in one poll.",fns:["BatchStreamUnboundedReceiver::poll_recv_batch_with_buffer","BatchStreamExt::next_batch"],con:["grpc.rs","plugin/entry.rs"],look:"No timers, no backpressure."},
+ {p:"yellowstone-grpc-geyser/src/grpc.rs",loc:5698,hot:1,role:"`GrpcService`: create, `geyser_loop`, `block_reconstruction_loop`, `take_in`, `client_loop` (+replay/snapshot), `subscribe`, `build_service`, `serve_listener`, unary RPCs.",fns:["GrpcService::create","geyser_loop","block_reconstruction_loop","take_in","client_loop","client_loop_replay","subscribe","build_service","serve_listener","SubscriberChannels","BroadcastPosition"],con:["block_reconstruction_v2.rs","filter/filter.rs","util/stream.rs","geyser_subscriber.rs","metrics.rs","tools"],look:"Three hops; whole-batch filter per subscriber; try_send→disconnect; per-message metrics; TCP_NODELAY hard-coded; h2 knobs."},
+ {p:"yellowstone-grpc-geyser/src/block_reconstruction_v2.rs",loc:2223,hot:1,role:"`BlockMachineStorage`, `BankBuffer`, `FrozenBank`: per-bank buffering, sealing, dedup, commitment tracking, replay storage.",fns:["BlockMachineStorage::add","BankBuffer::add_event","BankBuffer::try_seal","BankBuffer::seal","handle_commitment_update","pop_ready_block","replay_from_slot"],con:["grpc.rs","filter/encoder.rs"],look:"Single task; eager tx pre-encode; seal O(messages); gating of BlockMeta/status."},
+ {p:"yellowstone-grpc-geyser/src/plugin/filter/filter.rs",loc:6779,hot:1,role:"`Filter::new` and `Filter::get_updates`; per-kind filters; account strategies; deshred filter.",fns:["Filter::new","Filter::get_updates","FilterAccountsStrategy::build","FilterAccountsIndex","FilterTransactions::get_updates","HybridSet::overlaps","FilterBlocks::get_updates","DeshredFilter"],con:["filter/message.rs","filter/limits.rs","filter/name.rs","proto cuckoo"],look:"Complexity per message; cuckoo probes; name clones; block re-walk per filter."},
+ {p:"yellowstone-grpc-geyser/src/plugin/filter/message.rs",loc:2128,hot:1,role:"`FilteredUpdate` + hand-written `prost::Message` encoders; `WeightScales`.",fns:["FilteredUpdate::encode_raw","FilteredUpdateAccount::account_encode_raw","FilteredUpdateTransaction::tx_encode_raw","WeightScales::update_weight"],con:["filter/encoder.rs","util/stream.rs"],look:"Lazy pre-encode; memcpy per subscriber; data-slice fallback; cache-hit metric per encode."},
+ {p:"yellowstone-grpc-geyser/src/plugin/filter/encoder.rs",loc:218,hot:1,role:"`TransactionEncoder` / `AccountEncoder`: encode once into `OnceLock<Vec<u8>>`.",fns:["TransactionEncoder::pre_encode","AccountEncoder::pre_encode"],con:["filter/message.rs","block_reconstruction_v2.rs"],look:"`OnceLock::set` race — loser's encode discarded (`pre_encoded_cache_miss`)."},
+ {p:"yellowstone-grpc-geyser/src/plugin/filter/limits.rs",loc:279,hot:0,role:"Filter limits from config (all unbounded by default).",fns:["FilterLimits","check_max","check_pubkey_reject"],con:["filter/filter.rs"],look:"Operators must set limits."},
+ {p:"yellowstone-grpc-geyser/src/plugin/filter/name.rs",loc:0,hot:0,role:"Per-stream filter-name interning (`FilterName = Arc<String>`).",fns:["FilterNames::get","FilterNames::try_clean"],con:["filter/filter.rs"],look:"Name clones = atomic increments per update."},
+ {p:"yellowstone-grpc-geyser/src/util/stream.rs",loc:689,hot:1,role:"`load_aware_channel`: per-subscriber weighted bounded queue; receiver is the tonic response stream.",fns:["load_aware_channel","LoadAwareSender::try_send","LoadAwareSender::send","LoadAwareReceiver::poll_next","UnitWeigher"],con:["grpc.rs","filter/message.rs"],look:"Weight units; full → disconnect (live); FIFO wait (send)."},
+ {p:"yellowstone-grpc-geyser/src/geyser_subscriber.rs",loc:1303,hot:0,role:"`ReplayPhase`, `ReplayCut`, `BankSpan`: gap/duplicate-free replay join.",fns:["ReplayPhase::new","ReplayPhase::next","ReplayPhase::into_receiver"],con:["grpc.rs"],look:"Any hop change must keep `Arc::ptr_eq` cuts valid."},
+ {p:"yellowstone-grpc-geyser/src/metrics.rs",loc:688,hot:1,role:"Prometheus registry, 29 collectors, `/metrics` server.",fns:["incr_grpc_message_sent_counter","observe_subscriber_queue_size","pre_encoded_cache_hit","update_slot_status","PrometheusService::spawn"],con:["everything"],look:"No duration metrics; `with_label_values` per message."},
+ {p:"yellowstone-grpc-geyser/src/metered.rs",loc:0,hot:0,role:"Prometheus bandwidth hooks for the metered body layer.",fns:["PrometheusMeteredManager"],con:["tools tonic/metered.rs"],look:"Hook receives Instant/SystemTime but ignores them."},
+ {p:"yellowstone-grpc-geyser/src/config.rs",loc:1127,hot:0,role:"Config: runtime, capacities, weights, compression, HTTP/2, filter limits, auth.",fns:["Config::load_from_file","ConfigGrpc::resolved_capacities"],con:["plugin/entry.rs","grpc.rs"],look:"`channel_capacity` 250 000; h2 knobs None; gzip+zstd enabled."},
+ {p:"yellowstone-grpc-geyser/src/auth.rs",loc:612,hot:0,role:"Auth repositories (HTTP / file / trusted metadata).",fns:["HttpSubscriptionRepository"],con:["grpc.rs build_service"],look:"Per request; HTTP auth uncached by default."},
+ {p:"yellowstone-grpc-geyser/src/billing.rs",loc:588,hot:0,role:"Billing sink fed every 32 KiB of output.",fns:["HttpBillingEventSink","BillingMeteredManager"],con:["grpc.rs"],look:"Unbounded channel."},
+ {p:"yellowstone-grpc-geyser/src/ratelimit.rs",loc:464,hot:0,role:"Method rate limiter and IP-concurrency callbacks.",fns:["MethodRatelimiter"],con:["tools window.rs"],look:"Per request."},
+ {p:"yellowstone-grpc-geyser/src/contact_info.rs",loc:676,hot:0,role:"Gossip contact-info table and SubscribeGossip.",fns:["contact_info_loop"],con:["grpc.rs"],look:"Separate path."},
+ {p:"yellowstone-grpc-geyser/benches/filter.rs",loc:223,hot:0,role:"Criterion: filter matching microbenchmarks.",fns:[],con:["filter/filter.rs"],look:"Not covered: memcmp, merge strategies, blocks, multi-subscriber."},
+ {p:"yellowstone-grpc-geyser/benches/encode.rs",loc:0,hot:0,role:"Criterion: custom encoder vs prost.",fns:[],con:["filter/message.rs"],look:"Measures warm cache after first iteration."},
+ {p:"yellowstone-grpc-proto/proto/geyser.proto",loc:510,hot:0,role:"Service and messages; `SubscribeUpdate.created_at = 11`.",fns:["Subscribe","SubscribeDeshred","SubscribeGossip"],con:["build.rs"],look:"Field 11 timestamp, no comment."},
+ {p:"yellowstone-grpc-proto/build.rs",loc:34,hot:0,role:"Codegen; `account-data-as-bytes` → `Bytes` for account data.",fns:[],con:["geyser.proto"],look:"Zero-copy decode only if client enables the feature."},
+ {p:"yellowstone-grpc-proto/src/cuckoo/filter.rs",loc:1130,hot:0,role:"Cuckoo filter used server-side for large key sets.",fns:["CuckooFilter::contains"],con:["filter/filter.rs"],look:"2× SipHash per probe."},
+ {p:"yellowstone-grpc-client/src/lib.rs",loc:1709,hot:0,role:"Client builder, subscribe, GeyserStream.",fns:["GeyserGrpcBuilder::from_shared","GeyserGrpcClient::build_from_shared","subscribe","subscribe_with_reconnect","GeyserStream::poll_next"],con:["proto","tonic"],look:"Empty first request; `build_from_shared` lacks adaptive window; no extra hops."},
+ {p:"yellowstone-grpc-client/src/tracked_stream.rs",loc:765,hot:0,role:"Bank tracking for reconnect reports.",fns:["TrackedStream::poll_next","BankTracker::observe"],con:["reconnect_stream.rs"],look:"Inline per-message HashSet work."},
+ {p:"yellowstone-grpc-client/src/reconnect_stream.rs",loc:793,hot:0,role:"Reconnect state machine.",fns:["ReconnectStream::poll_next"],con:["reconnect.rs"],look:"Backoff + replay on disconnect."},
+ {p:"yellowstone-grpc-tools/src/server/tonic/metered.rs",loc:848,hot:1,role:"Wraps response bodies; counts DATA bytes; hooks every 32 KiB.",fns:["MeteredBandwidthLayer","MeteredBody::poll_frame"],con:["geyser metered.rs","billing.rs"],look:"Natural place for T9w timing (P10)."},
+ {p:"yellowstone-grpc-tools/src/server/tls.rs",loc:868,hot:0,role:"rustls incoming, SNI resolver, hot reload.",fns:["TlsIncoming"],con:["grpc.rs"],look:"Handshake per connection; encryption per write."},
+ {p:"yellowstone-grpc-tools/src/server/tcp.rs",loc:219,hot:0,role:"TCP incoming with nodelay / keepalive.",fns:["TcpIncoming"],con:["grpc.rs"],look:"Per connection."},
+ {p:"examples/rust/src/bin/client.rs",loc:1308,hot:0,role:"Full-featured example client.",fns:[],con:["client"],look:"Prints `created_at`, never computes latency."}];
+
+const STAGES=[
+ {id:"S1",t:"T1–T2",name:"Callback + conversion",ctx:"Agave thread (solTxStatusWrtr)",code:"entry.rs:486 notify_transaction_for_bank → message.rs:273 MessageTransactionInfo::from_geyser → convert_to.rs:29,118",inp:"borrowed ReplicaTransactionInfoV4",out:"Arc<MessageTransaction> (proto structs + key set)",cost:"Tens–hundreds of small allocations per tx [HYPOTHESIS]; on Agave's single TSS writer thread.",zone:0},
+ {id:"S2",t:"≈T2",name:"Stamp created_at",ctx:"Agave thread",code:"message.rs:357 (evaluated after conversion fields)",inp:"—",out:"wall-clock Timestamp",cost:"SystemTime::now(), tens of ns.",zone:0},
+ {id:"S3",t:"T3",name:"Enqueue C1",ctx:"Agave thread → wake geyser_loop",code:"entry.rs:63-67 send_message",inp:"Message",out:"unbounded mpsc node",cost:"Lock-free push + gauge atomic + possible worker unpark.",zone:0,async:1},
+ {id:"S4",t:"T4–T5",name:"geyser_loop batch + broadcast",ctx:"geyser_loop task (1)",code:"grpc.rs:1562-1639; stream.rs:204-242",inp:"≤1024 Messages",out:"Arc<Vec<Message>> on processed broadcast + hand-over to block reconstruction",cost:"Per batch: Arc + Vec(1024) alloc, broadcast send (mutex + wake all S receivers). No per-message work.",zone:1,async:1},
+ {id:"S5",t:"T6–T7",name:"client_loop filter + enqueue",ctx:"client_loop task (1 per subscriber)",code:"grpc.rs:2088-2126; filter.rs:420-440",inp:"Arc batch",out:"FilteredUpdate in LoadAware queue",cost:"Whole batch in one poll: filter per message, weight, semaphore, mpsc push, Prometheus label lookup per update.",zone:1,async:1},
+ {id:"S6",t:"T8–T9",name:"tonic poll + encode",ctx:"hyper connection task",code:"util/stream.rs:391-400; filter/message.rs:219-228, 814-847; tonic codec/encode.rs:104-157",inp:"FilteredUpdate",out:"gRPC frame bytes in BytesMut (≤32 KiB chunk)",cost:"memcpy of pre-encoded payload, or full encode on first touch; compression per subscriber if negotiated.",zone:1},
+ {id:"S7",t:"T9w",name:"h2 + socket write",ctx:"hyper connection task + kernel",code:"tools tonic/metered.rs:240-265; hyper/h2",inp:"DATA chunk",out:"TCP segments (TLS records)",cost:"Waits for h2 stream/connection window (64 KiB defaults); NODELAY on.",zone:1,async:1},
+ {id:"S8",t:"T10a",name:"Network",ctx:"—",code:"—",inp:"segments",out:"bytes at client",cost:"RTT/2 + serialization + congestion.",zone:2,async:1},
+ {id:"S9",t:"T10b–T10c",name:"Client decode + app",ctx:"client h2 task → user task",code:"client/src/lib.rs:319-329 GeyserStream::poll_next → tonic Streaming",inp:"DATA",out:"SubscribeUpdate",cost:"Wake + decompress + prost decode inline on user task.",zone:3}];
+
+const BR=[["B1","Take BroadcastBatch from C4","grpc.rs:1679-1686"],["B2","take_in → add → BankBuffer::add_event → TransactionEncoder::pre_encode","grpc.rs:1806-1847; block_reconstruction_v2.rs:151-192"],["B3","BlockMeta + all txs/entries/sysvars/footer present → seal() → FrozenBank + MessageBlock (new created_at)","block_reconstruction_v2.rs:194-289"],["B4","Agave Processed status arrives → ready_queue → pop_ready_block","block_reconstruction_v2.rs:651-735, 1080"],["B5","Broadcast [Block, Footer?, BlockMeta] then [Processed] (new created_at)","grpc.rs:1871-1917"],["B6","Confirmed/Finalized: [CreatedBank], [content], [Block, Footer?, Meta], [statuses] on C3","grpc.rs:1858-1917"]];
+
+const TPOINTS=[
+ ["T0","Validator produced event","NO","Agave passes no timestamp. Weak proxies: block_time (1 s), Alpenglow footer block_producer_time_nanos (leader clock).","not capturable in plugin"],
+ ["T1","Callback entry","NO","First line of each GeyserPlugin callback.","entry.rs — P1"],
+ ["T2","Conversion done; created_at","PARTIAL","created_at is wall clock and taken after conversion for accounts/txs (message.rs:244-250, 354-359).","exists as wall clock only"],
+ ["T3","Enqueued on C1","NO","send_message; callback returns right after.","entry.rs:63"],
+ ["T4","geyser_loop dequeue","NO","After next_batch.","grpc.rs:1607 — P2"],
+ ["T5","Broadcast on C2","NO","After broadcast + hand-over.","grpc.rs:1616 — P3"],
+ ["T6","client_loop received batch","NO","After messages_rx.recv().","grpc.rs:2088 — P4"],
+ ["T7","Enqueued on C5","NO","After try_send (filter done).","grpc.rs:2107 — P7"],
+ ["T8","tonic polled update","NO","LoadAwareReceiver::poll_next.","util/stream.rs:391 — P8"],
+ ["T9","Encode done","NO","Inside tonic encode_item; wrap FilteredUpdate::encode_raw.","filter/message.rs:219 — P9"],
+ ["T9w","Bytes to h2/socket","NO","MeteredBody::poll_frame per chunk.","tools metered.rs:240 — P10"],
+ ["T10a","Bytes at client host","NO","Packet capture or client h2 task.","client / tcpdump"],
+ ["T10b","Client decoded","NO","After stream.next().","client — P11"],
+ ["T10c","Application handled","NO","User code.","client"]];
+
+const COMPS=[
+ ["Validator production delay","T1 − T0","validator","n/a in plugin","—"],
+ ["Callback processing","T3 − T1","Yellowstone (on Agave thread)","Instant","P1"],
+ ["C1 queue wait","T4 − T3","Yellowstone","Instant","P2 − P1"],
+ ["geyser_loop work","T5 − T4","Yellowstone","Instant","P3"],
+ ["Broadcast → subscriber","T6 − T5","Yellowstone (scheduler)","Instant","P4"],
+ ["Filter + enqueue","T7 − T6","Yellowstone","Instant","P7"],
+ ["Subscriber queue wait","T8 − T7","Yellowstone + transport backpressure","Instant","P8 − P7"],
+ ["Serialization (+compression)","T9 − T8","Yellowstone (tonic)","Instant","P9"],
+ ["Write","T9w − T9","Yellowstone/hyper + kernel","Instant","P10"],
+ ["Server-side Yellowstone total","T9w − T1","Yellowstone","Instant","P1…P10"],
+ ["Network transit","T10a − T9w","network","synced clocks / RTT/2","P12 + capture"],
+ ["Client receive + decode","T10b − T10a","client","client Instant","P11"],
+ ["Client application","T10c − T10b","client","client Instant","—"],
+ ["Client-observed","T10b − T2","all after T2 + skew","two wall clocks","P11"]];
+
+const CAVEATS=[
+ ["Account / Transaction","Everything after conversion (callback conversion time is excluded) + clock skew."],
+ ["Block (reconstructed)","Stamped at seal time in block reconstruction, not at any callback."],
+ ["Processed/Confirmed/Finalized status","Stamped when block reconstruction broadcasts it (after seal + Agave status)."],
+ ["BlockMeta at processed","Callback time, but delivery waits for seal and Agave's Processed — includes validator-side gating."],
+ ["Any data at confirmed/finalized","Dominated by consensus time. Never use for pipeline latency."],
+ ["Replay (from_slot)","Data keeps old created_at; statuses share one replay timestamp. Exclude."],
+ ["Any cross-machine diff","Includes clock offset; negative values signal skew."]];
+
+const STRAT=[["Empty","no account filters","nothing"],["Indexed","N>1, ≥1 explicit key, bitset ≤512 MiB (tried first)","1 lookup; miss → return; hit: ⌈N/64⌉-word OR/AND + match on candidates; cuckoo filters always candidates"],["LinearScan","N ≤ 4","N × match_filter"],["AllUnconstrained","no axis constrained","match_filter on every aggregate"],["SingleAxisMerge","one axis constrained","1 lookup + merge walk"],["DualAxisMerge","both axes constrained","2 lookups + lockstep merge"]];
+
+const FOPS=[["1","Re-filtering every message per subscriber","grpc.rs:2105-2106","S × msgs"],["2","Block filters re-walk & re-encode per filter","filter.rs:2224-2294","S × N × block"],["3","Tx cuckoo fallback hashes all keys per filter","filter.rs:1751-1755","S × N × K"],["4","Account cuckoo filters probed on every update","filter.rs:701-703","S × N_cuckoo"],["5","Prometheus label lookups per update/encode","grpc.rs:2109; message.rs:597,817","S × updates"],["6","Name cloning for entries/meta/footer","filter.rs:139-141","S × N × entries"],["7","Token-owner base58 parsing (shared, blocking first touch)","filter.rs:1857-1859","per tx"],["8","Indexed bitset loop on hit","filter.rs:742-767","⌈N/64⌉"],["9","Sliced accounts never cached","filter/message.rs:611-632","S_sliced × accounts"]];
+
+const FILTER_NODES=[
+ {id:"m",x:20,y:120,w:150,name:"Message",sub:"from broadcast batch",d:"Each `client_loop` iterates the `Arc<Vec<Message>>` batch and calls `Filter::get_updates` for every message (grpc.rs:2105)."},
+ {id:"g",x:220,y:120,w:170,name:"Filter::get_updates",sub:"filter.rs:420-440",d:"A single `match` on the message kind. Deshred kinds return empty on the main RPC."},
+ {id:"a",x:450,y:10,w:190,name:"FilterAccounts",sub:"strategy.get_filters",d:"Strategy chosen once at construction. Per message: lookups, cuckoo probes, memcmp ≤ 4×128 B. One update carrying all matching names."},
+ {id:"s",x:450,y:65,w:190,name:"FilterSlots",sub:"O(N) checks",d:"Commitment and interslot checks; `MessageSlot` cloned by value."},
+ {id:"t",x:450,y:120,w:190,name:"FilterTransactions",sub:"per-filter predicate",d:"vote/failed/signature, token owners (OnceLock), required, include (smaller side), cuckoo fallback, exclude. `transactions` and `transactions_status` evaluated separately."},
+ {id:"e",x:450,y:175,w:190,name:"Entry / Meta / Footer",sub:"clone all N names",d:"No predicate; every filter matches; footer without certs allocates a new Arc per message per subscriber."},
+ {id:"b",x:450,y:230,w:190,name:"FilterBlocks",sub:"walk whole block per filter",d:"One update per block filter; new Vecs of tx/accounts, entries.to_vec(); each encoded separately."},
+ {id:"u",x:700,y:120,w:170,name:"FilteredUpdates",sub:"SmallVec ≤ 2",d:"`FilteredUpdate { filters, message, created_at }` holding Arcs; no payload copies."},
+ {id:"q",x:920,y:120,w:170,name:"try_send → C5",sub:"weight + semaphore",d:"`LoadAwareSender::try_send`: weight from data size / pre-encoded size; Full → disconnect `client_channel_full`; metric per update."}];
+const FILTER_EDGES=[["m","g"],["g","a"],["g","s"],["g","t"],["g","e"],["g","b"],["a","u"],["s","u"],["t","u"],["e","u"],["b","u"],["u","q"]];
+
+const DEP_NODES=[
+ {id:"entry",x:20,y:30,name:"plugin/entry.rs",grp:"plugin"},
+ {id:"message",x:20,y:110,name:"plugin/message.rs",grp:"plugin"},
+ {id:"convert",x:20,y:190,name:"plugin/convert_to.rs",grp:"plugin"},
+ {id:"stream",x:20,y:270,name:"stream.rs",grp:"plugin"},
+ {id:"grpc",x:260,y:110,name:"grpc.rs",grp:"plugin"},
+ {id:"br",x:260,y:30,name:"block_reconstruction_v2.rs",grp:"plugin"},
+ {id:"gs",x:260,y:190,name:"geyser_subscriber.rs",grp:"plugin"},
+ {id:"ustream",x:260,y:270,name:"util/stream.rs",grp:"plugin"},
+ {id:"filter",x:500,y:110,name:"filter/filter.rs",grp:"plugin"},
+ {id:"fmsg",x:500,y:190,name:"filter/message.rs",grp:"plugin"},
+ {id:"encoder",x:500,y:30,name:"filter/encoder.rs",grp:"plugin"},
+ {id:"metrics",x:500,y:270,name:"metrics.rs",grp:"plugin"},
+ {id:"proto",x:740,y:110,name:"yellowstone-grpc-proto",grp:"crate"},
+ {id:"tools",x:740,y:190,name:"yellowstone-grpc-tools",grp:"crate"},
+ {id:"tonic",x:740,y:270,name:"tonic · hyper · h2",grp:"ext"},
+ {id:"agave",x:740,y:30,name:"agave plugin interface",grp:"ext"}];
+const DEP_EDGES=[["entry","message"],["message","convert"],["entry","grpc"],["entry","stream"],["entry","metrics"],["grpc","br"],["grpc","gs"],["grpc","ustream"],["grpc","filter"],["grpc","fmsg"],["filter","fmsg"],["fmsg","encoder"],["br","encoder"],["grpc","metrics"],["fmsg","metrics"],["filter","proto"],["message","proto"],["grpc","tools"],["grpc","tonic"],["entry","agave"],["tools","tonic"]];
+const DEP_INFO={entry:"GeyserPlugin impl; starts runtime and service; callbacks.",message:"Message types; created_at.",convert:"Agave → proto structs.",stream:"Batch-drain helpers.",grpc:"Service, loops, subscribe, transport.",br:"Block reconstruction state machine.",gs:"Replay join.",ustream:"Per-subscriber weighted queue.",filter:"Filter build & match.",fmsg:"FilteredUpdate encoders, weights.",encoder:"Pre-encode caches.",metrics:"Prometheus.",proto:"Protobuf types, cuckoo filter.",tools:"TCP/TLS incoming, auth, metered body.",tonic:"gRPC/HTTP2 runtime (external).",agave:"Validator plugin interface (external)."};
+
+const METRICS=[
+ ["message_queue_size","IntGauge","depth of C1 (+snapshot queue)","indirect"],
+ ["block_reconstruction_queue_size","IntGauge","depth of C4","indirect"],
+ ["deshred_queue_size","IntGauge","deshred backlog — never registered","DEAD"],
+ ["subscriber_queue_size","HistogramVec{subscriber_id,kind}","C5 weight, sampled per batch","indirect"],
+ ["message_sent_count","IntCounterVec{subscriber_id}","updates enqueued (hot-path label lookup)","count"],
+ ["client_disconnects_total","IntCounterVec{subscriber_id,reason}","disconnect reasons","count"],
+ ["pre_encoded_cache_hit / _miss","IntCounterVec{type}","pre-encode reuse / lost races","count"],
+ ["slot_status / slot_status_plugin","IntGaugeVec{status}","last slot per status (callback / plugin)","slot lag"],
+ ["total_traffic_sent_bytes","IntCounter","DATA bytes after compression","throughput"],
+ ["service_outbound_bytes","IntGaugeVec","bytes per stream (gauge used as counter)","throughput"],
+ ["filter_stats","HistogramVec","filter shapes (high cardinality)","count"],
+ ["method_call_count","IntCounterVec{method}","RPC calls","count"],
+ ["block_mismatch_transaction","IntCounter","meta vs received tx count","count"],
+ ["event_dropped_total","IntCounterVec{event}","owner_reject drops","count"],
+ ["invalid_full_blocks, missed_status_message, subscriber_send_bandwidth_load, untrack_slot_event_dropped, account_update_data_size_kib","—","defined, never updated/observed","DEAD"]];
+
+const GAPS=[["T1→T3 callback","none"],["T3→T4 C1 wait","depth gauge only"],["T4→T5 geyser_loop","none"],["T5→T6 broadcast→subscriber","none"],["T6→T7 filter+enqueue","count only"],["T7→T8 C5 wait","weight histogram only"],["T8→T9 encode","hit/miss counts only"],["T9→T9w write","bytes only"],["Block reconstruction","depth + slot gauges"],["Network + client","created_at on wire only"]];
+
+const BOTTLENECKS=[
+ [1,"Per-subscriber serial filter + enqueue of whole batches","T6→T7","S × rate × filter cost","P7; B2/B3"],
+ [2,"Subscriber queue wait incl. HTTP/2 flow control","T7→T8","bandwidth × RTT","P8; B7 netem"],
+ [3,"Per-subscriber encode + compression","T8→T9","S × bytes","P9; B7"],
+ [4,"Tokio scheduling across 3 hops on a shared runtime","hops","CPU load, affinity","P2/P4/P8 tails; runqlat"],
+ [5,"Tx conversion on Agave notifier thread","T1→T3","TPS, tx size","P1; flamegraph"],
+ [6,"Cold pre-encode and wasted races","T8→T9","msg size","P9; cache_miss"],
+ [7,"Prometheus label lookups per message","T6→T9","S × updates","flamegraph"],
+ [8,"Single block-reconstruction task","Block/Meta/status; confirmed","accounts+txs/slot","P5/P6"],
+ [9,"Head-of-line behind large items","T7→T9","size mix","B4"],
+ [10,"Broadcast wake fan-out","T5→T6","S","P4 vs S"],
+ [11,"Deshred broadcast on Agave thread","deshred","K × TPS","P1 deshred"],
+ [12,"Block filters re-walk per filter","blocks","N × block","B3"]];
+
+const OPTS=[
+ ["O1","Cache Prometheus children per session; count per batch","Medium","Low","no"],
+ ["O2","Static handles for pre_encoded counters","Low–Medium","Low","no"],
+ ["O3","HTTP/2 adaptive window / larger windows (server + client)","High (remote high-bw)","Low","config"],
+ ["O4","Compression policy (off on LAN, prefer zstd)","Measure-first","Low","config"],
+ ["O5","Runtime/CPU isolation; dedicated dispatch thread","Measure-first","Medium","partly"],
+ ["O6","Remove duplicate tx pre-encode race","Low–Medium","Low","no"],
+ ["O7","Eager parallel pre-encode before broadcast","Measure-first","Medium","yes"],
+ ["O8","Shared filter evaluation across subscribers","High at large S","High","yes"],
+ ["O9","Share/merge block-filter results","Medium","Medium","no"],
+ ["O10","Yield inside large batch filtering","Measure-first","Low–Medium","no"],
+ ["O11","Fewer callback allocations for txs","Medium","High","partly"],
+ ["O12","Deshred broadcast off Agave thread","Medium","Medium","partly"],
+ ["O13","Reuse batch Vecs in geyser_loop","Low","Low","no"],
+ ["O14","Client best practices","Medium","Low","no"],
+ ["O15","Lower queue capacities (bounds laggard delay only)","Low","Low","config"],
+ ["✗","Broadcast directly from callbacks","—","REJECTED","breaks ordering & replay invariants"],
+ ["✗","Bound C1/C4","—","REJECTED","would block Agave threads"]];
+
+const BENCH=[
+ ["B0","Baseline sanity (live node)","1 client, tx filter, processed","per-stage percentiles; noise floor"],
+ ["B1","Instrumentation overhead","feature off/on, sampling","overhead within noise?"],
+ ["B2","Subscriber scaling","S = 1…500, identical / different filters","latency vs S; fan-out vs filter CPU"],
+ ["B3","Filter complexity","account/tx/cuckoo/memcmp/blocks shapes","cost per filter shape"],
+ ["B4","Message size","0 B…10 MiB accounts; tx sizes; blocks","head-of-line effects"],
+ ["B5","Throughput & bursts","1k…100k msg/s; bursts","knee point; tail amplification"],
+ ["B6","Slow / stalled consumers","50% reader, stalls, tiny window","isolation of healthy clients"],
+ ["B7","Configuration","compression, TLS/UDS, h2 windows, capacities, workers, netem RTT","config impact"],
+ ["B8","Block reconstruction load","BlockMeta → Block/Meta/Processed delay","gating vs plugin work"]];
+
+const PROPOSALS=[["P1","entry.rs callbacks","callback duration"],["P2","geyser_loop after next_batch","cumulative at dequeue + batch size"],["P3","geyser_loop after broadcast","batch work"],["P4","client_loop after recv","cumulative at subscriber"],["P5","block_reconstruction_loop dequeue","cumulative"],["P6","take_in","duration"],["P7","client_loop filter loop","batch filter time + sampled cumulative"],["P8","LoadAwareReceiver::poll_next","cumulative at tonic poll (sampled)"],["P9","FilteredUpdate::encode_raw / pre_encode","encode time"],["P10","MeteredBody::poll_frame","write cadence"],["P11","client latency example","now − created_at, decode time"],["P12","debug ring buffer","sampled T9w wall stamps for joins"]];
+
+const ROADMAP=[
+ ["Workspace","Cargo.toml, yellowstone-grpc-geyser/Cargo.toml","Features in play: cdylib, bench, tonic gzip/zstd, account-data-as-bytes."],
+ ["Rules","AGENTS.md, .claude/rules/geyser-ordering.md","Invariants: per-bank order, replay join, callbacks never block; which Agave thread calls what."],
+ ["Plugin entry","src/plugin/entry.rs","on_load, every callback, send_message; work on Agave threads."],
+ ["Internal messages","src/plugin/message.rs, convert_to.rs","from_geyser allocations, created_at, OnceLock caches."],
+ ["Channel helpers","src/stream.rs, src/util/stream.rs","Batch drain (no timers); weighted subscriber queue."],
+ ["Service wiring","src/grpc.rs GrpcService::create","Every channel, capacity, task spawn, listener settings."],
+ ["geyser_loop","src/grpc.rs:1490-1639","PartitionedBuffer, broadcast-then-hand-over."],
+ ["Block reconstruction","grpc.rs take_in; block_reconstruction_v2.rs","Single task, eager tx pre-encode, seal, gating."],
+ ["Filtering","src/plugin/filter/filter.rs","Strategies, per-message complexity, cuckoo."],
+ ["Subscribers","grpc.rs subscribe, client_loop, ClientSession","Task per subscriber; whole-batch filtering; try_send → disconnect."],
+ ["Replay join","geyser_subscriber.rs; client_loop_replay","ReplayCut / Arc::ptr_eq; must survive any hop change."],
+ ["Encoding","filter/message.rs, filter/encoder.rs","Lazy pre-encode, copies, weights."],
+ ["Transport","build_service, serve_listener; tools/server; tonic encode.rs","Layer order, h2 knobs, 32 KiB yield."],
+ ["Protobuf & client","geyser.proto, build.rs; client lib.rs","created_at field 11; client builder windows; no extra hops."],
+ ["Metrics","metrics.rs, metered.rs","No duration metrics; hot-path label lookups."],
+ ["Benchmarks","benches/filter.rs, encode.rs","Coverage and warm-cache caveat."],
+ ["Hot functions list","—","from_geyser, geyser_loop, client_loop, get_updates, try_send, encode_raw, pre_encode, take_in, seal."]];
+
+/* ================= RENDER ================= */
+const views={};
+function nav(){const ul=$("#nav");for(const[id,name]of NAV){ul.append(el("li",{},el("button",{"data-v":id,onclick:()=>show(id)},name)))}}
+function show(id){document.querySelectorAll("section.view").forEach(s=>s.classList.toggle("active",s.id==="v-"+id));document.querySelectorAll("#nav button").forEach(b=>{if(b.dataset.v===id)b.setAttribute("aria-current","page");else b.removeAttribute("aria-current")});if(location.hash!=="#"+id){try{history.replaceState(null,"","#"+id)}catch(e){/* file:// may forbid it */}}try{window.scrollTo(0,0)}catch(e){}}
+
+function svgEl(t,a={}){const e=document.createElementNS("http://www.w3.org/2000/svg",t);for(const[k,v]of Object.entries(a))e.setAttribute(k,v);return e}
+function arrowDefs(svg){const d=svgEl("defs");const m=svgEl("marker",{id:"ar",viewBox:"0 0 10 10",refX:"9",refY:"5",markerWidth:"7",markerHeight:"7",orient:"auto-start-reverse"});m.append(svgEl("path",{d:"M0,0 L10,5 L0,10 z",fill:"currentColor"}));d.append(m);svg.append(d);svg.style.color="var(--muted)"}
+
+function dashboard(){
+ const k=$("#kpis");for(const[a,b,c]of KPIS)k.append(el("div",{class:"card"},el("div",{class:"k"},a),el("div",{class:"v"},b),el("div",{class:"d"},c)));
+ const f=$("#findings");for(const x of FINDINGS)f.append(el("li",{html:fmt(x),style:"margin:4px 0"}));
+ const c=$("#crates");for(const[a,b,d]of CRATES)c.append(el("tr",{},el("td",{html:`<code>${esc(a)}</code>`}),el("td",{},b),el("td",{html:fmt(d)})));
+ const p=$("#progress");for(const[a,b,d]of PROGRESS){const cls=b==="done"?"t-ver":b.includes("approval")||b.includes("not run")?"t-warn":"t-hyp";p.append(el("tr",{},el("td",{},a),el("td",{html:`<span class="tag ${cls}">${esc(b)}</span>`}),el("td",{},d)))}
+ pipeline($("#miniPipe"),null,true);
+}
+
+function pipeline(host,onSel,mini){
+ const W=1120,H=mini?170:250,bw=112,gap=12,y=mini?70:110,bh=mini?60:74;
+ const svg=svgEl("svg",{viewBox:`0 0 ${W} ${H}`,width:"100%",role:"img","aria-label":"Pipeline diagram"});arrowDefs(svg);
+ const zones=[["Agave thread",0,3],["Plugin Tokio runtime",3,7],["Network",7,8],["Client",8,9]];
+ const xs=STAGES.map((s,i)=>10+i*(bw+gap));
+ for(const[n,a,b]of zones){const x=xs[a]-5,w=xs[b-1]+bw+5-x;svg.append(svgEl("rect",{class:"zone",x,y:y-34,width:w,height:bh+50,rx:10}));const t=svgEl("text",{class:"zonelbl",x:x+8,y:y-18});t.textContent=n.toUpperCase();svg.append(t)}
+ STAGES.forEach((s,i)=>{if(i<STAGES.length-1){const p=svgEl("path",{class:"edge",d:`M${xs[i]+bw},${y+bh/2} L${xs[i+1]-2},${y+bh/2}`,"marker-end":"url(#ar)"});if(s.async)p.setAttribute("stroke-dasharray","4 3");svg.append(p)}});
+ STAGES.forEach((s,i)=>{const g=svgEl("g",{class:"node",tabindex:"0",role:"button","aria-label":s.name});g.append(svgEl("rect",{x:xs[i],y,width:bw,height:bh,rx:8}));
+  const t1=svgEl("text",{x:xs[i]+8,y:y+18,"font-size":"11","font-weight":"700"});t1.textContent=s.t;g.append(t1);
+  wrap(s.name,16).forEach((ln,j)=>{const t=svgEl("text",{x:xs[i]+8,y:y+34+j*13,"font-size":"11.5"});t.textContent=ln;g.append(t)});
+  if(onSel){const h=()=>{svg.querySelectorAll(".node").forEach(n=>n.classList.remove("sel"));g.classList.add("sel");onSel(s)};g.addEventListener("click",h);g.addEventListener("keydown",e=>{if(e.key==="Enter"||e.key===" "){e.preventDefault();h()}})}else{g.addEventListener("click",()=>{show("flow");selectFlow(i)})}
+  svg.append(g)});
+ host.innerHTML="";host.append(svg);return svg;
+}
+function wrap(s,n){const w=s.split(" ");const out=[];let cur="";for(const x of w){if((cur+" "+x).trim().length>n&&cur){out.push(cur);cur=x}else cur=(cur+" "+x).trim()}if(cur)out.push(cur);return out.slice(0,3)}
+
+let flowSvg;
+function flow(){
+ flowSvg=pipeline($("#flowSvg"),s=>{$("#flowDetail").innerHTML=`<div class="detail"><b>${esc(s.id)} · ${esc(s.name)}</b> <span class="tag t-mut">${esc(s.t)}</span><dl><dt>Thread / task</dt><dd>${esc(s.ctx)}</dd><dt>Code</dt><dd class="mono">${esc(s.code)}</dd><dt>Input</dt><dd>${esc(s.inp)}</dd><dt>Output</dt><dd>${esc(s.out)}</dd><dt>Cost</dt><dd>${fmt(s.cost)}</dd><dt>Boundary after</dt><dd>${s.async?"async (wake + schedule / network)":"same context"}</dd></dl></div>`});
+ const b=$("#brTbl");for(const[a,c,d]of BR)b.append(el("tr",{},el("td",{},a),el("td",{html:fmt(c)}),el("td",{class:"mono"},d)));
+ selectFlow(0);
+}
+function selectFlow(i){const n=flowSvg.querySelectorAll(".node")[i];n&&n.dispatchEvent(new MouseEvent("click"))}
+
+function latency(){
+ const host=$("#tps");
+ TPOINTS.forEach(([id,name,st,def,where],i)=>{const cls=st==="EXISTS"?"t-ver":st==="PARTIAL"?"t-warn":"t-mut";const d=el("div",{class:"tp",tabindex:"0",role:"button"},el("div",{class:"id"},id),el("div",{},name),el("div",{html:`<span class="tag ${cls}">${st==="NO"?"not captured":st.toLowerCase()}</span>`}));
+  const h=()=>{host.querySelectorAll(".tp").forEach(x=>x.classList.remove("sel"));d.classList.add("sel");$("#tpDetail").innerHTML=`<div class="detail"><b>${esc(id)} — ${esc(name)}</b><dl><dt>Definition</dt><dd>${fmt(def)}</dd><dt>Capture at</dt><dd class="mono">${esc(where)}</dd></dl></div>`};
+  d.addEventListener("click",h);d.addEventListener("keydown",e=>{if(e.key==="Enter")h()});host.append(d);if(i===2)h()});
+ const owners=["all","Yellowstone","network","client","validator"];let cur="all";const ff=$("#ownerFilters");
+ const draw=()=>{const tb=$("#comps");tb.innerHTML="";for(const r of COMPS){if(cur!=="all"&&!r[2].toLowerCase().includes(cur.toLowerCase()))continue;tb.append(el("tr",{},...r.map((c,j)=>el("td",{class:j===1||j===4?"mono":""},c))))}};
+ for(const o of owners){const b=el("button",{class:"chip","aria-pressed":String(o===cur),onclick:()=>{cur=o;ff.querySelectorAll(".chip").forEach(c=>c.setAttribute("aria-pressed",String(c.textContent===o)));draw()}},o);ff.append(b)}
+ draw();
+ const cv=$("#caveats");for(const[a,b]of CAVEATS)cv.append(el("tr",{},el("td",{},a),el("td",{},b)));
+}
+
+function graph(host,nodes,edges,opt){
+ const W=opt.W,H=opt.H,bw=opt.bw||190,bh=opt.bh||40;
+ const svg=svgEl("svg",{viewBox:`0 0 ${W} ${H}`,width:"100%",role:"img"});arrowDefs(svg);
+ const pos=Object.fromEntries(nodes.map(n=>[n.id,n]));const eEls=[];
+ for(const[a,b]of edges){const A=pos[a],B=pos[b];const aw=A.w||bw,bw2=B.w||bw;
+  let x1,y1,x2,y2;if(Math.abs(A.x-B.x)<10){x1=A.x+aw/2;x2=B.x+bw2/2;y1=A.y+(B.y>A.y?bh:0);y2=B.y+(B.y>A.y?0:bh)}else{const fwd=B.x>A.x;x1=fwd?A.x+aw:A.x;x2=fwd?B.x:B.x+bw2;y1=A.y+bh/2;y2=B.y+bh/2}
+  const mx=(x1+x2)/2;const p=svgEl("path",{class:"edge",d:Math.abs(A.x-B.x)<10?`M${x1},${y1} L${x2},${y2}`:`M${x1},${y1} C${mx},${y1} ${mx},${y2} ${x2},${y2}`,"marker-end":"url(#ar)"});p.dataset.a=a;p.dataset.b=b;svg.append(p);eEls.push(p)}
+ for(const n of nodes){const g=svgEl("g",{class:"node",tabindex:"0",role:"button","aria-label":n.name});const w=n.w||bw;const r=svgEl("rect",{x:n.x,y:n.y,width:w,height:bh,rx:8});if(n.grp==="ext")r.setAttribute("stroke-dasharray","4 3");if(n.grp==="crate")r.style.fill="var(--accent-soft)";g.append(r);
+  const t=svgEl("text",{x:n.x+10,y:n.y+(n.sub?17:25),"font-size":"12.5","font-weight":"600"});t.textContent=n.name;g.append(t);
+  if(n.sub){const s=svgEl("text",{class:"sub",x:n.x+10,y:n.y+32});s.textContent=n.sub;g.append(s)}
+  const h=()=>{svg.querySelectorAll(".node").forEach(x=>x.classList.remove("sel"));g.classList.add("sel");eEls.forEach(e=>{const on=e.dataset.a===n.id||e.dataset.b===n.id;e.style.stroke=on?"var(--accent)":"";e.style.strokeWidth=on?"2.2":"";e.style.opacity=on?"1":".35"});opt.onSel(n)};
+  g.addEventListener("click",h);g.addEventListener("keydown",e=>{if(e.key==="Enter"||e.key===" "){e.preventDefault();h()}});svg.append(g)}
+ host.append(svg);
+}
+
+function deps(){graph($("#depSvg"),DEP_NODES,DEP_EDGES,{W:960,H:330,bw:200,onSel:n=>{const ins=DEP_EDGES.filter(e=>e[1]===n.id).map(e=>e[0]),outs=DEP_EDGES.filter(e=>e[0]===n.id).map(e=>e[1]);const nm=id=>DEP_NODES.find(x=>x.id===id).name;$("#depDetail").innerHTML=`<div class="detail"><b>${esc(n.name)}</b> <span class="tag t-mut">${esc(n.grp)}</span><dl><dt>Role</dt><dd>${esc(DEP_INFO[n.id])}</dd><dt>Uses</dt><dd>${outs.map(o=>`<code>${esc(nm(o))}</code>`).join(" ")||"—"}</dd><dt>Used by</dt><dd>${ins.map(o=>`<code>${esc(nm(o))}</code>`).join(" ")||"—"}</dd></dl></div>`}})}
+
+function filterView(){
+ graph($("#filterSvg"),FILTER_NODES,FILTER_EDGES,{W:1110,H:290,bh:44,onSel:n=>{$("#filterDetail").innerHTML=`<div class="detail"><b>${esc(n.name)}</b> <span class="mono" style="color:var(--muted)">${esc(n.sub)}</span><p style="margin:6px 0 0">${fmt(n.d)}</p></div>`}});
+ const s=$("#strat");for(const r of STRAT)s.append(el("tr",{},el("td",{html:`<code>${esc(r[0])}</code>`}),el("td",{},r[1]),el("td",{},r[2])));
+ const f=$("#fops");for(const r of FOPS)f.append(el("tr",{},el("td",{},r[0]),el("td",{},r[1]),el("td",{class:"mono"},r[2]),el("td",{},r[3]),el("td",{html:tag("HYPOTHESIS")})));
+}
+
+function perf(){
+ const tabs=[["metrics","Existing metrics"],["gaps","Instrumentation gaps"],["bott","Bottlenecks"],["opts","Optimizations"],["inst","Proposed instrumentation"],["bench","Benchmarks"]];
+ const host=$("#perfTabs"),body=$("#perfBody");let cur="metrics";
+ const table=(heads,rows,cells)=>{const t=el("table");t.append(el("thead",{},el("tr",{},...heads.map(h=>el("th",{},h)))));const tb=el("tbody");rows.forEach(r=>tb.append(el("tr",{},...cells(r))));t.append(tb);return el("div",{class:"tbl"},t)};
+ const td=(x,c)=>el("td",c?{class:c}:{},x),tdh=x=>el("td",{html:x});
+ const render=()=>{body.innerHTML="";
+  if(cur==="metrics")body.append(el("p",{class:"lead",html:"29 Prometheus collectors at <code>GET /metrics</code>. <b>None measures time.</b>"}),table(["Metric","Type","Measures","Usefulness"],METRICS,r=>[tdh(`<code>${esc(r[0])}</code>`),td(r[1],"mono"),td(r[2]),tdh(r[3]==="DEAD"?tag("DEAD"):`<span class="tag t-mut">${esc(r[3])}</span>`)]));
+  if(cur==="gaps")body.append(table(["Stage","What exists today"],GAPS,r=>[td(r[0]),tdh(r[1]==="none"?`<span class="tag t-bad">none</span>`:`<span class="tag t-warn">${esc(r[1])}</span>`)]));
+  if(cur==="bott")body.append(el("p",{class:"lead",html:"All ranks are "+tag("HYPOTHESIS")+" until B0–B8 run."}),table(["Rank","Suspect","Stage","Grows with","Confirm with"],BOTTLENECKS,r=>[td(r[0]),td(r[1]),td(r[2]),td(r[3]),td(r[4])]));
+  if(cur==="opts")body.append(el("p",{class:"lead",html:"Untested candidates. Each must keep <code>AGENTS.md</code> invariants."}),table(["ID","Opportunity","Potential","Risk","Architectural"],OPTS,r=>[td(r[0]),td(r[1]),td(r[2]),tdh(r[3]==="REJECTED"?tag("REJECTED"):`<span class="tag ${r[3]==="Low"?"t-ver":r[3]==="High"?"t-bad":"t-warn"}">${esc(r[3])}</span>`),td(r[4])]));
+  if(cur==="inst")body.append(el("p",{class:"lead",html:tag("PROPOSED")+" Monotonic <code>Instant</code>, labels <code>stage</code>/<code>kind</code> only, pre-resolved handles, deterministic sampling, feature-gated. Awaiting approval."}),table(["ID","Location","Records"],PROPOSALS,r=>[td(r[0]),td(r[1],"mono"),td(r[2])]));
+  if(cur==="bench")body.append(el("p",{class:"lead",html:tag("PROPOSED")+" No benchmark has been run. Harnesses: H1 live node, H2 private cluster, H3 synthetic driver via <code>GrpcService::create</code>, H4 record & replay."}),table(["ID","Experiment","Variables","Answers"],BENCH,r=>[td(r[0]),td(r[1]),td(r[2]),td(r[3])]));
+ };
+ for(const[id,name]of tabs)host.append(el("button",{class:"chip","aria-pressed":String(id===cur),onclick:e=>{cur=id;host.querySelectorAll(".chip").forEach(c=>c.setAttribute("aria-pressed","false"));e.currentTarget.setAttribute("aria-pressed","true");render()}},name));
+ render();
+}
+
+function roadmap(){
+ const key="ys-roadmap-v1";let done={};try{done=JSON.parse(localStorage.getItem(key)||"{}")}catch(e){}
+ const ol=$("#rm");
+ const upd=()=>{const n=Object.values(done).filter(Boolean).length;$("#rmCount").textContent=`${n} of ${ROADMAP.length} steps read`;$("#rmBar").style.width=(100*n/ROADMAP.length)+"%"};
+ ROADMAP.forEach(([t,files,what],i)=>{const cb=el("input",{type:"checkbox","aria-label":"Mark "+t+" as read"});cb.checked=!!done[i];const li=el("li",{class:done[i]?"done":""},cb,el("div",{class:"body"},el("div",{class:"title"},`${i+1}. ${t}`),el("div",{class:"mono",style:"color:var(--muted)"},files),el("div",{html:fmt(what)})));
+  cb.addEventListener("change",()=>{done[i]=cb.checked;li.classList.toggle("done",cb.checked);try{localStorage.setItem(key,JSON.stringify(done))}catch(e){}upd()});ol.append(li)});
+ upd();
+}
+
+function repo(){
+ const root={};for(const f of FILES){const parts=f.p.split("/");let n=root;parts.forEach((p,i)=>{if(i===parts.length-1){(n.__files=n.__files||[]).push(f)}else{n[p]=n[p]||{};n=n[p]}})}
+ const build=(node,depth)=>{const ul=el("ul");for(const k of Object.keys(node).filter(k=>k!=="__files").sort()){const li=el("li");const d=el("span",{class:"dir"+(depth<2?" open":""),tabindex:"0",role:"button"},k+"/");const sub=build(node[k],depth+1);if(depth>=2)sub.style.display="none";const tg=()=>{const o=d.classList.toggle("open");sub.style.display=o?"":"none"};d.addEventListener("click",tg);d.addEventListener("keydown",e=>{if(e.key==="Enter")tg()});li.append(d,sub);ul.append(li)}
+  for(const f of(node.__files||[])){const li=el("li");const s=el("span",{class:"file",tabindex:"0",role:"button"},f.p.split("/").pop());if(f.hot)s.append(el("span",{class:"hot",title:"hot path"},"●"));const h=()=>{document.querySelectorAll(".tree .file").forEach(x=>x.classList.remove("sel"));s.classList.add("sel");fileDetail(f)};s.addEventListener("click",h);s.addEventListener("keydown",e=>{if(e.key==="Enter")h()});s.dataset.path=f.p;li.append(s);ul.append(li)}
+  return ul};
+ $("#tree").append(build(root,0));fileDetail(FILES[0]);
+}
+function fileDetail(f){$("#fileDetail").innerHTML=`<div class="detail"><b class="mono">${esc(f.p)}</b> ${f.loc?`<span class="tag t-mut">${f.loc} lines</span>`:""} ${f.hot?'<span class="tag t-bad">hot path</span>':""}<dl><dt>Responsibility</dt><dd>${fmt(f.role)}</dd><dt>Important functions</dt><dd>${f.fns.map(x=>`<code>${esc(x)}</code>`).join(" ")||"—"}</dd><dt>Connects to</dt><dd>${f.con.map(x=>`<code>${esc(x)}</code>`).join(" ")}</dd><dt>Performance focus</dt><dd>${fmt(f.look)}</dd></dl></div>`}
+function openFile(p){show("repo");const s=[...document.querySelectorAll(".tree .file")].find(x=>x.dataset.path===p);if(s){let n=s.parentElement;while(n&&n.id!=="tree"){if(n.tagName==="UL")n.style.display="";if(n.previousSibling&&n.previousSibling.classList&&n.previousSibling.classList.contains("dir"))n.previousSibling.classList.add("open");n=n.parentElement}s.click();s.scrollIntoView({block:"center"})}}
+
+/* ================= SEARCH ================= */
+let INDEX=[];
+function buildIndex(){
+ for(const f of FILES)INDEX.push({title:f.p,where:"File",text:[f.role,f.fns.join(" "),f.look].join(" "),go:()=>openFile(f.p)});
+ for(const f of FILES)for(const fn of f.fns)INDEX.push({title:fn,where:"Function · "+f.p.split("/").pop(),text:f.role,go:()=>openFile(f.p)});
+ STAGES.forEach((s,i)=>INDEX.push({title:s.name,where:"Execution stage "+s.t,text:[s.ctx,s.code,s.cost].join(" "),go:()=>{show("flow");selectFlow(i)}}));
+ for(const t of TPOINTS)INDEX.push({title:t[0]+" "+t[1],where:"Latency point",text:t[3]+" "+t[4],go:()=>show("latency")});
+ for(const m of METRICS)INDEX.push({title:m[0],where:"Metric",text:m[1]+" "+m[2],go:()=>show("perf")});
+ for(const b of BOTTLENECKS)INDEX.push({title:b[1],where:"Bottleneck (hypothesis)",text:b.join(" "),go:()=>show("perf")});
+ for(const o of OPTS)INDEX.push({title:o[0]+" "+o[1],where:"Optimization",text:o.join(" "),go:()=>show("perf")});
+ for(const b of BENCH)INDEX.push({title:b[0]+" "+b[1],where:"Benchmark",text:b.join(" "),go:()=>show("perf")});
+ for(const p of PROPOSALS)INDEX.push({title:p[0]+" "+p[1],where:"Instrumentation",text:p[2],go:()=>show("perf")});
+ for(const s of STRAT)INDEX.push({title:s[0],where:"Filter strategy",text:s[1]+" "+s[2],go:()=>show("filter")});
+ for(const n of FILTER_NODES)INDEX.push({title:n.name,where:"Filtering",text:n.sub+" "+n.d,go:()=>show("filter")});
+ for(const c of COMPS)INDEX.push({title:c[0],where:"Latency component",text:c.join(" "),go:()=>show("latency")});
+ for(const r of ROADMAP)INDEX.push({title:r[0],where:"Reading roadmap",text:r[1]+" "+r[2],go:()=>show("roadmap")});
+ for(const x of FINDINGS)INDEX.push({title:x.slice(0,70)+"…",where:"Finding",text:x,go:()=>show("dashboard")});
+}
+function search(q){
+ const r=$("#results");r.innerHTML="";q=q.trim().toLowerCase();
+ if(!q){$("#searchLead").textContent="Type in the search box.";return}
+ const terms=q.split(/\s+/);
+ const hits=INDEX.map(it=>{const t=it.title.toLowerCase(),b=(it.where+" "+it.text).toLowerCase();let s=0;for(const w of terms){if(t.includes(w))s+=3;else if(b.includes(w))s+=1;else return null}return{it,s}}).filter(Boolean).sort((a,b)=>b.s-a.s).slice(0,80);
+ $("#searchLead").textContent=`${hits.length} result${hits.length===1?"":"s"} for “${q}”`;
+ const hl=s=>{let h=esc(s);for(const w of terms){if(!w)continue;h=h.replace(new RegExp("("+w.replace(/[.*+?^${}()|[\]\\]/g,"\\$&")+")","ig"),'<mark class="hl">$1</mark>')}return h};
+ for(const{it}of hits){const d=el("div",{class:"res",tabindex:"0",role:"button"},el("div",{html:hl(it.title)}),el("div",{class:"where"},it.where));d.addEventListener("click",it.go);d.addEventListener("keydown",e=>{if(e.key==="Enter")it.go()});r.append(d)}
+}
+
+/* ================= INIT ================= */
+nav();dashboard();repo();flow();latency();deps();filterView();perf();roadmap();buildIndex();
+const q=$("#q");q.addEventListener("input",()=>{if(q.value.trim()){show("search")}search(q.value)});
+const start=(location.hash||"#dashboard").slice(1);show(NAV.some(n=>n[0]===start)?start:"dashboard");
+</script>
+</body>
+</html>
