@@ -43,6 +43,7 @@ fn bench_account(c: &mut Criterion) {
             filters: filters.clone(),
             message: FilteredUpdateOneof::account(Arc::new(msg), data_slice),
             created_at: Timestamp::from(SystemTime::now()),
+            record_latency: false,
         })
         .collect::<Vec<_>>();
     bench!(&updates, "accounts");
@@ -53,6 +54,7 @@ fn bench_account(c: &mut Criterion) {
             filters: filters.clone(),
             message: FilteredUpdateOneof::transaction(transaction),
             created_at: Timestamp::from(SystemTime::now()),
+            record_latency: false,
         })
         .collect::<Vec<_>>();
     bench!(&updates, "transactions");
@@ -63,6 +65,7 @@ fn bench_account(c: &mut Criterion) {
             filters: filters.clone(),
             message: FilteredUpdateOneof::block(Box::new(block)),
             created_at: Timestamp::from(SystemTime::now()),
+            record_latency: false,
         })
         .collect::<Vec<_>>();
     bench!(&updates, "blocks");

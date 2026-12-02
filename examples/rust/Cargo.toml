@@ -12,6 +12,9 @@ publish = { workspace = true }
 [[bin]]
 name = "client"
 
+[[bin]]
+name = "latency"
+
 [dependencies]
 anyhow = { workspace = true }
 backoff = { workspace = true, features = ["tokio"] }
@@ -24,6 +27,7 @@ hex = { workspace = true }
 indicatif = { workspace = true }
 log = { workspace = true }
 maplit = { workspace = true }
+prometheus = { workspace = true }
 serde_json = { workspace = true }
 solana-transaction-status = { workspace = true }
 tokio = { workspace = true, features = ["rt-multi-thread", "fs"] }

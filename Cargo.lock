@@ -7392,6 +7392,7 @@ dependencies = [
  "indicatif",
  "log",
  "maplit",
+ "prometheus",
  "serde_json",
  "solana-hash",
  "solana-pubkey 4.4.0",

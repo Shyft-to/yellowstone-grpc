@@ -114,6 +114,24 @@ lazy_static::lazy_static! {
         .buckets(vec![5.0, 10.0, 20.0, 30.0, 50.0, 100.0, 200.0, 300.0, 500.0, 1000.0, 2000.0, 3000.0, 5000.0, 10000.0])
     ).unwrap();
 
+    static ref MESSAGE_LATENCY: HistogramVec = HistogramVec::new(
+        HistogramOpts::new(
+            "yellowstone_grpc_geyser_message_latency_seconds",
+            "Time from the geyser callback (created_at) to the update being encoded for a live processed subscriber, by message kind"
+        )
+        .buckets(vec![
+            0.000_05, 0.000_1, 0.000_25, 0.000_5, 0.001, 0.002_5, 0.005, 0.01, 0.025, 0.05, 0.1,
+            0.25, 0.5, 1.0, 2.5, 5.0,
+        ]),
+        &["kind"]
+    ).unwrap();
+
+    // Resolved once: no label lookup per message. Never reset, or these handles detach.
+    static ref MESSAGE_LATENCY_BY_KIND: Vec<(&'static str, Histogram)> = MESSAGE_LATENCY_KINDS
+        .iter()
+        .map(|kind| (*kind, MESSAGE_LATENCY.with_label_values(&[*kind])))
+        .collect();
+
     static ref PRE_ENCODED_CACHE_HIT: IntCounterVec = IntCounterVec::new(
         Opts::new("yellowstone_grpc_geyser_pre_encoded_cache_hit", "Pre-encoded cache hits by message type"),
         &["type"]
@@ -258,6 +276,7 @@ impl PrometheusService {
             register!(GRPC_SUBSCRIBER_SEND_BANDWIDTH_LOAD);
             register!(GRPC_SUBSCRIBER_QUEUE_SIZE);
             register!(GRPC_CLIENT_DISCONNECTS);
+            register!(MESSAGE_LATENCY);
             register!(PRE_ENCODED_CACHE_HIT);
             register!(PRE_ENCODED_CACHE_MISS);
             register!(GRPC_CONCURRENT_SUBSCRIBE_PER_SUBSCRIBER_ID);
@@ -594,6 +613,45 @@ pub fn incr_client_disconnect<S: AsRef<str>>(subscriber_id: S, reason: &str) {
         .inc();
 }
 
+/// Kinds accepted by [`observe_message_latency`].
+pub const MESSAGE_LATENCY_KINDS: [&str; 9] = [
+    "account",
+    "slot",
+    "transaction",
+    "transaction_status",
+    "block",
+    "block_meta",
+    "entry",
+    "entry_update_parent",
+    "block_footer",
+];
+
+/// Records `now - created_at` for one update of `kind`. Both are wall-clock readings of this
+/// host, so no cross-machine skew; a backwards clock step yields a negative age, which is skipped.
+// ponytail: one shared histogram per kind, observed per update per processed subscriber; if its
+// atomics show up in profiles at hundreds of subscribers, sample (e.g. 1 in 64) instead.
+pub fn observe_message_latency(kind: &str, created_at: &prost_types::Timestamp) {
+    let Some(age) = message_age(created_at, std::time::SystemTime::now()) else {
+        return;
+    };
+    if let Some((_, histogram)) = MESSAGE_LATENCY_BY_KIND.iter().find(|(k, _)| *k == kind) {
+        histogram.observe(age);
+    }
+}
+
+/// Seconds from `created_at` to `now`, or `None` if `created_at` is invalid or later than `now`.
+fn message_age(created_at: &prost_types::Timestamp, now: std::time::SystemTime) -> Option<f64> {
+    let created_at = std::time::SystemTime::try_from(*created_at).ok()?;
+    Some(now.duration_since(created_at).ok()?.as_secs_f64())
+}
+
+#[cfg(test)]
+pub fn message_latency_count(kind: &str) -> u64 {
+    MESSAGE_LATENCY
+        .with_label_values(&[kind])
+        .get_sample_count()
+}
+
 pub fn pre_encoded_cache_hit(msg_type: &str) {
     PRE_ENCODED_CACHE_HIT.with_label_values(&[msg_type]).inc();
 }
@@ -685,4 +743,23 @@ pub fn reset_metrics() {
     // Note: VERSION and GEYSER_ACCOUNT_UPDATE_RECEIVED are intentionally not reset
     // - VERSION contains build info set once on startup
     // - GEYSER_ACCOUNT_UPDATE_RECEIVED is a Histogram which doesn't support reset()
+}
+
+#[cfg(test)]
+mod message_latency_tests {
+    use {
+        super::message_age,
+        prost_types::Timestamp,
+        std::time::{Duration, SystemTime},
+    };
+
+    #[test]
+    fn age_is_seconds_since_created_at_and_none_when_in_the_future() {
+        let now = SystemTime::now();
+        let past = Timestamp::from(now - Duration::from_millis(1500));
+        let future = Timestamp::from(now + Duration::from_secs(1));
+        let age = message_age(&past, now).expect("past timestamp has an age");
+        assert!((age - 1.5).abs() < 1e-6, "age {age}");
+        assert_eq!(message_age(&future, now), None);
+    }
 }

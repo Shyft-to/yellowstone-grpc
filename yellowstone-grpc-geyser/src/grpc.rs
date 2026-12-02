@@ -2102,8 +2102,12 @@ impl GrpcService {
                         }
                     };
 
+                    // Only live processed updates measure pipeline latency: at confirmed and
+                    // finalized, `created_at` is older by the consensus wait.
+                    let record_latency = commitment == CommitmentLevel::Processed;
                     for message in messages.iter() {
-                        for message in session.filter.get_updates(message, Some(commitment)) {
+                        for mut message in session.filter.get_updates(message, Some(commitment)) {
+                            message.record_latency = record_latency;
                             match stream_tx.try_send(Ok(message)) {
                                 Ok(()) => {
                                     metrics::incr_grpc_message_sent_counter(&session.subscriber_id);

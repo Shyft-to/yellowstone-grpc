@@ -214,10 +214,18 @@ pub struct FilteredUpdate {
     pub filters: FilteredUpdateFilters,
     pub message: FilteredUpdateOneof,
     pub created_at: Timestamp,
+    /// Set by `client_loop` for live processed subscribers only: encoding then records
+    /// `now - created_at` in `yellowstone_grpc_geyser_message_latency_seconds`.
+    pub record_latency: bool,
 }
 
 impl prost::Message for FilteredUpdate {
     fn encode_raw(&self, buf: &mut impl BufMut) {
+        if self.record_latency {
+            if let Some(kind) = self.message.kind() {
+                metrics::observe_message_latency(kind, &self.created_at);
+            }
+        }
         for name in self.filters.iter().map(|filter| filter.as_ref()) {
             encode_key(1u32, WireType::LengthDelimited, buf);
             encode_varint(name.len() as u64, buf);
@@ -258,6 +266,7 @@ impl FilteredUpdate {
             filters,
             message,
             created_at,
+            record_latency: false,
         }
     }
 
@@ -422,6 +431,22 @@ pub enum FilteredUpdateOneof {
 }
 
 impl FilteredUpdateOneof {
+    /// Label for `yellowstone_grpc_geyser_message_latency_seconds`; `None` for ping and pong.
+    pub const fn kind(&self) -> Option<&'static str> {
+        match self {
+            Self::Account(_) => Some("account"),
+            Self::Slot(_) => Some("slot"),
+            Self::Transaction(_) => Some("transaction"),
+            Self::TransactionStatus(_) => Some("transaction_status"),
+            Self::Block(_) => Some("block"),
+            Self::BlockMeta(_) => Some("block_meta"),
+            Self::Entry(_) => Some("entry"),
+            Self::EntryUpdateParent(_) => Some("entry_update_parent"),
+            Self::BlockFooter(_) => Some("block_footer"),
+            Self::Ping | Self::Pong(_) => None,
+        }
+    }
+
     pub const fn account(
         message: Arc<MessageAccount>,
         data_slice: FilterAccountsDataSlice,
@@ -1817,6 +1842,7 @@ pub mod tests {
             filters: create_message_filters(filters),
             message,
             created_at: Timestamp::from(SystemTime::now()),
+            record_latency: false,
         };
         let update = msg.as_subscribe_update();
         assert_eq!(msg.encoded_len(), update.encoded_len());
@@ -2124,5 +2150,42 @@ pub mod tests {
         for entry in create_entries() {
             encode_decode_cmp(&["123"], FilteredUpdateOneof::entry(entry));
         }
+    }
+
+    #[test]
+    fn encoding_records_latency_only_when_flagged() {
+        let footer = || {
+            FilteredUpdateOneof::block_footer(Arc::new(MessageBlockFooter {
+                block_footer: SubscribeUpdateBlockFooter::default(),
+                created_at: Timestamp::from(
+                    SystemTime::now() - std::time::Duration::from_millis(5),
+                ),
+            }))
+        };
+        let before = crate::metrics::message_latency_count("block_footer");
+        let _ = FilteredUpdate::new(
+            FilteredUpdateFilters::new(),
+            footer(),
+            Timestamp::from(SystemTime::now()),
+        )
+        .encode_to_vec();
+        assert_eq!(
+            crate::metrics::message_latency_count("block_footer"),
+            before,
+            "not flagged: not recorded"
+        );
+
+        let mut update = FilteredUpdate::new(
+            FilteredUpdateFilters::new(),
+            footer(),
+            Timestamp::from(SystemTime::now()),
+        );
+        update.record_latency = true;
+        let _ = update.encode_to_vec();
+        assert_eq!(
+            crate::metrics::message_latency_count("block_footer"),
+            before + 1,
+            "flagged: recorded once per encode"
+        );
     }
 }
