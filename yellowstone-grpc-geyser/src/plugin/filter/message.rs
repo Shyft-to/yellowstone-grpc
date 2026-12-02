@@ -2162,6 +2162,7 @@ pub mod tests {
                 ),
             }))
         };
+        crate::metrics::set_latency_sample_rate(1); // every message: the encode below must count
         let before = crate::metrics::message_latency_count("block_footer");
         let _ = FilteredUpdate::new(
             FilteredUpdateFilters::new(),

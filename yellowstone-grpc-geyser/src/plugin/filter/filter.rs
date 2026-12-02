@@ -3169,6 +3169,7 @@ mod tests {
                     parent_slot: slot.saturating_sub(1),
                     parent_block_id: &hash,
                 },
+                Timestamp::default(),
             ));
             let deshred = Arc::new(MessageDeshredUpdateParent::from_geyser(
                 &ReplicaDeshredUpdateParentInfo {
@@ -3177,6 +3178,7 @@ mod tests {
                     parent_slot: slot.saturating_sub(1),
                     parent_block_id: &hash,
                 },
+                Timestamp::default(),
             ));
             assert_eq!(entry.update_parent.parent_block_id, vec![7; 32]);
             assert_eq!(deshred.update_parent.parent_block_id, vec![7; 32]);
@@ -3268,22 +3270,26 @@ mod tests {
             yellowstone_grpc_proto::geyser::SubscribeRequestFilterEntry,
         };
         let hash = Hash::new_from_array([7; 32]);
-        let entry_msg = Message::EntryUpdateParent(Arc::new(
-            MessageEntryUpdateParent::from_geyser(&ReplicaEntryUpdateParentInfo {
-                slot: 10,
-                cleared_bank_id: 3,
-                parent_slot: 8,
-                parent_block_id: &hash,
-            }),
-        ));
-        let deshred_msg = Message::DeshredUpdateParent(Arc::new(
-            MessageDeshredUpdateParent::from_geyser(&ReplicaDeshredUpdateParentInfo {
-                slot: 10,
-                update_parent_fec_set_index: 32,
-                parent_slot: 8,
-                parent_block_id: &hash,
-            }),
-        ));
+        let entry_msg =
+            Message::EntryUpdateParent(Arc::new(MessageEntryUpdateParent::from_geyser(
+                &ReplicaEntryUpdateParentInfo {
+                    slot: 10,
+                    cleared_bank_id: 3,
+                    parent_slot: 8,
+                    parent_block_id: &hash,
+                },
+                Timestamp::default(),
+            )));
+        let deshred_msg =
+            Message::DeshredUpdateParent(Arc::new(MessageDeshredUpdateParent::from_geyser(
+                &ReplicaDeshredUpdateParentInfo {
+                    slot: 10,
+                    update_parent_fec_set_index: 32,
+                    parent_slot: 8,
+                    parent_block_id: &hash,
+                },
+                Timestamp::default(),
+            )));
         let request = SubscribeRequest {
             entry: HashMap::from([
                 ("plain".to_owned(), SubscribeRequestFilterEntry::default()),

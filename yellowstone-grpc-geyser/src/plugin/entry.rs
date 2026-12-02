@@ -24,6 +24,7 @@ use {
         ReplicaEntryInfoVersions, ReplicaEntryUpdateParentInfoVersions,
         ReplicaTransactionInfoVersions, Result as PluginResult, SlotStatus,
     },
+    prost_types::Timestamp,
     solana_clock::{BankId, Slot},
     solana_pubkey::Pubkey,
     std::{
@@ -32,7 +33,7 @@ use {
             atomic::{AtomicBool, Ordering},
             Arc, Mutex, Once,
         },
-        time::Duration,
+        time::{Duration, Instant, SystemTime},
     },
     tokio::{
         runtime::{Builder, Runtime},
@@ -99,12 +100,22 @@ pub struct Plugin {
 }
 
 impl Plugin {
-    fn with_inner<F>(&self, f: F) -> PluginResult<()>
+    /// Runs a geyser callback. `created_at` is stamped here, at callback entry, so it and every
+    /// latency metric built on it cover the whole callback. For sampled messages
+    /// (`prometheus.latency_sample_rate`), the callback's duration, entry to return, is recorded
+    /// under `callback`; the others pay no clock read for it.
+    fn with_inner<F>(&self, callback: &'static str, f: F) -> PluginResult<()>
     where
-        F: FnOnce(&PluginInner) -> PluginResult<()>,
+        F: FnOnce(&PluginInner, Timestamp) -> PluginResult<()>,
     {
+        let created_at = Timestamp::from(SystemTime::now());
+        let started = metrics::latency_sampled_here(&created_at).then(Instant::now);
         let inner = self.inner.as_ref().expect("initialized");
-        f(inner)
+        let result = f(inner, created_at);
+        if let Some(started) = started {
+            metrics::observe_callback(callback, started.elapsed());
+        }
+        result
     }
 }
 
@@ -130,6 +141,13 @@ impl GeyserPlugin for Plugin {
 
         // Reset metrics to prevent accumulation across plugin reload cycles
         metrics::reset_metrics();
+        metrics::set_latency_sample_rate(
+            config
+                .prometheus
+                .map_or(metrics::DEFAULT_LATENCY_SAMPLE_RATE, |prometheus| {
+                    prometheus.latency_sample_rate
+                }),
+        );
 
         // Create inner
         let mut builder = Builder::new_multi_thread();
@@ -246,7 +264,7 @@ impl GeyserPlugin for Plugin {
         account: ReplicaAccountInfoVersions,
         slot: u64,
     ) -> PluginResult<()> {
-        self.with_inner(|inner| {
+        self.with_inner("update_account_from_snapshot", |inner, created_at| {
             let account = match account {
                 ReplicaAccountInfoVersions::V0_0_1(_info) => {
                     unreachable!("ReplicaAccountInfoVersions::V0_0_1 is not supported")
@@ -267,7 +285,7 @@ impl GeyserPlugin for Plugin {
 
             if let Some(channel) = inner.snapshot_channel.lock().unwrap().as_ref() {
                 let message = Message::Account(Arc::new(MessageAccount::from_geyser(
-                    account, slot, true, None,
+                    account, slot, true, None, created_at,
                 )));
                 match channel.send(Box::new(message)) {
                     Ok(()) => metrics::message_queue_size_inc(),
@@ -289,7 +307,7 @@ impl GeyserPlugin for Plugin {
         slot: u64,
         bank_id: BankId,
     ) -> PluginResult<()> {
-        self.with_inner(|inner| {
+        self.with_inner("update_account_for_bank", |inner, created_at| {
             let account = match account {
                 ReplicaAccountInfoVersions::V0_0_1(_info) => {
                     unreachable!("ReplicaAccountInfoVersions::V0_0_1 is not supported")
@@ -313,6 +331,7 @@ impl GeyserPlugin for Plugin {
                 slot,
                 false,
                 Some(bank_id),
+                created_at,
             )));
             inner.send_message(message);
             Ok(())
@@ -320,7 +339,7 @@ impl GeyserPlugin for Plugin {
     }
 
     fn notify_end_of_startup(&self) -> PluginResult<()> {
-        self.with_inner(|inner| {
+        self.with_inner("notify_end_of_startup", |inner, _created_at| {
             let _snapshot_channel = inner.snapshot_channel.lock().unwrap().take();
             Ok(())
         })
@@ -339,12 +358,13 @@ impl GeyserPlugin for Plugin {
         status: &SlotStatus,
         bank_id: BankId,
     ) -> PluginResult<()> {
-        self.with_inner(|inner| {
+        self.with_inner("update_bank_status", |inner, created_at| {
             let message = Message::Slot(Arc::new(MessageSlot::from_geyser(
                 slot,
                 parent,
                 status,
                 Some(bank_id),
+                created_at,
             )));
 
             match status {
@@ -447,9 +467,9 @@ impl GeyserPlugin for Plugin {
         parent: Option<u64>,
         status: &SlotStatus,
     ) -> PluginResult<()> {
-        self.with_inner(|inner| {
+        self.with_inner("update_slot_status", |inner, created_at| {
             let message = Message::Slot(Arc::new(MessageSlot::from_geyser(
-                slot, parent, status, None,
+                slot, parent, status, None, created_at,
             )));
             inner.send_message(message.clone());
 
@@ -489,7 +509,7 @@ impl GeyserPlugin for Plugin {
         slot: solana_clock::Slot,
         bank_id: BankId,
     ) -> PluginResult<()> {
-        self.with_inner(|inner| {
+        self.with_inner("notify_transaction_for_bank", |inner, created_at| {
             #[allow(clippy::infallible_destructuring_match)]
             let transaction = match transaction {
                 ReplicaTransactionInfoVersions::V0_0_4(info) => info,
@@ -499,6 +519,7 @@ impl GeyserPlugin for Plugin {
                 transaction,
                 slot,
                 bank_id,
+                created_at,
             )));
             inner.send_message(message);
 
@@ -510,10 +531,11 @@ impl GeyserPlugin for Plugin {
         &self,
         update_parent: ReplicaEntryUpdateParentInfoVersions,
     ) -> PluginResult<()> {
-        self.with_inner(|inner| {
+        self.with_inner("notify_entry_update_parent", |inner, created_at| {
             let ReplicaEntryUpdateParentInfoVersions::V0_0_1(info) = update_parent;
-            let message =
-                Message::EntryUpdateParent(Arc::new(MessageEntryUpdateParent::from_geyser(info)));
+            let message = Message::EntryUpdateParent(Arc::new(
+                MessageEntryUpdateParent::from_geyser(info, created_at),
+            ));
             inner.send_message(message);
             Ok(())
         })
@@ -523,10 +545,10 @@ impl GeyserPlugin for Plugin {
         &self,
         update_parent: ReplicaDeshredUpdateParentInfoVersions,
     ) -> PluginResult<()> {
-        self.with_inner(|inner| {
+        self.with_inner("notify_deshred_update_parent", |inner, created_at| {
             let ReplicaDeshredUpdateParentInfoVersions::V0_0_1(info) = update_parent;
             let message = Message::DeshredUpdateParent(Arc::new(
-                MessageDeshredUpdateParent::from_geyser(info),
+                MessageDeshredUpdateParent::from_geyser(info, created_at),
             ));
             inner.send_deshred_message(message);
             Ok(())
@@ -538,7 +560,7 @@ impl GeyserPlugin for Plugin {
         entry: ReplicaEntryInfoVersions,
         bank_id: BankId,
     ) -> PluginResult<()> {
-        self.with_inner(|inner| {
+        self.with_inner("notify_entry_for_bank", |inner, created_at| {
             #[allow(clippy::infallible_destructuring_match)]
             let entry = match entry {
                 ReplicaEntryInfoVersions::V0_0_1(_entry) => {
@@ -547,7 +569,9 @@ impl GeyserPlugin for Plugin {
                 ReplicaEntryInfoVersions::V0_0_2(entry) => entry,
             };
 
-            let message = Message::Entry(Arc::new(MessageEntry::from_geyser(entry, bank_id)));
+            let message = Message::Entry(Arc::new(MessageEntry::from_geyser(
+                entry, bank_id, created_at,
+            )));
             inner.send_message(message);
 
             Ok(())
@@ -559,14 +583,15 @@ impl GeyserPlugin for Plugin {
         blockinfo: ReplicaBlockInfoVersions,
         bank_id: BankId,
     ) -> PluginResult<()> {
-        self.with_inner(|inner| {
+        self.with_inner("notify_block_metadata_for_bank", |inner, created_at| {
             #[allow(clippy::infallible_destructuring_match)]
             let blockinfo = match blockinfo {
                 ReplicaBlockInfoVersions::V0_0_5(info) => info,
             };
 
-            let message =
-                Message::BlockMeta(Arc::new(MessageBlockMeta::from_geyser(blockinfo, bank_id)));
+            let message = Message::BlockMeta(Arc::new(MessageBlockMeta::from_geyser(
+                blockinfo, bank_id, created_at,
+            )));
 
             // It's super important that block-meta message goes to the geyser loop message channel,
             // and not straight to block-reconstruction.
@@ -585,9 +610,9 @@ impl GeyserPlugin for Plugin {
         transaction: ReplicaDeshredTransactionInfoVersions,
         slot: u64,
     ) -> PluginResult<()> {
-        self.with_inner(|inner| {
+        self.with_inner("notify_deshred_transaction", |inner, created_at| {
             let message = Message::DeshredTransaction(Arc::new(
-                MessageDeshredTransaction::from_geyser_versioned(transaction, slot),
+                MessageDeshredTransaction::from_geyser_versioned(transaction, slot, created_at),
             ));
             inner.send_deshred_message(message);
 
@@ -600,14 +625,15 @@ impl GeyserPlugin for Plugin {
         block_footer: ReplicaBlockFooterInfoVersions,
         bank_id: BankId,
     ) -> PluginResult<()> {
-        self.with_inner(|inner| {
+        self.with_inner("notify_block_footer", |inner, created_at| {
             #[allow(clippy::infallible_destructuring_match)]
             let info = match block_footer {
                 ReplicaBlockFooterInfoVersions::V0_0_2(info) => info,
             };
 
-            let message =
-                Message::BlockFooter(Arc::new(MessageBlockFooter::from_geyser(info, bank_id)));
+            let message = Message::BlockFooter(Arc::new(MessageBlockFooter::from_geyser(
+                info, bank_id, created_at,
+            )));
             inner.send_message(message);
 
             Ok(())
@@ -619,7 +645,7 @@ impl GeyserPlugin for Plugin {
         info: ReplicaContactInfoVersions,
         is_startup: bool,
     ) -> PluginResult<()> {
-        self.with_inner(|inner| {
+        self.with_inner("notify_contact_info", |inner, _created_at| {
             #[allow(clippy::infallible_destructuring_match)]
             let info = match info {
                 ReplicaContactInfoVersions::V0_0_1(info) => info,
@@ -631,7 +657,7 @@ impl GeyserPlugin for Plugin {
     }
 
     fn notify_contact_info_removed(&self, pubkey: &[u8]) -> PluginResult<()> {
-        self.with_inner(|inner| {
+        self.with_inner("notify_contact_info_removed", |inner, _created_at| {
             let message = ContactInfoMessage::Removed(Arc::new(
                 MessageContactInfoRemoved::from_geyser(pubkey),
             ));

@@ -23,7 +23,13 @@ use {
         Histogram, HistogramOpts, HistogramVec, IntCounter, IntCounterVec, IntGauge, IntGaugeVec,
         Opts, Registry, TextEncoder,
     },
-    std::{convert::Infallible, sync::Once},
+    std::{
+        convert::Infallible,
+        sync::{
+            atomic::{AtomicU64, Ordering},
+            Once,
+        },
+    },
     tokio::net::TcpListener,
     tokio_util::{sync::CancellationToken, task::TaskTracker},
 };
@@ -130,6 +136,24 @@ lazy_static::lazy_static! {
     static ref MESSAGE_LATENCY_BY_KIND: Vec<(&'static str, Histogram)> = MESSAGE_LATENCY_KINDS
         .iter()
         .map(|kind| (*kind, MESSAGE_LATENCY.with_label_values(&[*kind])))
+        .collect();
+
+    static ref CALLBACK_DURATION: HistogramVec = HistogramVec::new(
+        HistogramOpts::new(
+            "yellowstone_grpc_geyser_callback_seconds",
+            "Time Agave's thread spends inside a geyser callback, entry to return (conversion and channel send included), by callback"
+        )
+        .buckets(vec![
+            0.000_001, 0.000_002_5, 0.000_005, 0.000_01, 0.000_025, 0.000_05, 0.000_1,
+            0.000_25, 0.000_5, 0.001, 0.002_5, 0.005, 0.01, 0.05, 0.1, 0.5, 1.0,
+        ]),
+        &["callback"]
+    ).unwrap();
+
+    // Resolved once, like MESSAGE_LATENCY_BY_KIND.
+    static ref CALLBACK_DURATION_BY_NAME: Vec<(&'static str, Histogram)> = CALLBACK_NAMES
+        .iter()
+        .map(|name| (*name, CALLBACK_DURATION.with_label_values(&[*name])))
         .collect();
 
     static ref PRE_ENCODED_CACHE_HIT: IntCounterVec = IntCounterVec::new(
@@ -277,6 +301,7 @@ impl PrometheusService {
             register!(GRPC_SUBSCRIBER_QUEUE_SIZE);
             register!(GRPC_CLIENT_DISCONNECTS);
             register!(MESSAGE_LATENCY);
+            register!(CALLBACK_DURATION);
             register!(PRE_ENCODED_CACHE_HIT);
             register!(PRE_ENCODED_CACHE_MISS);
             register!(GRPC_CONCURRENT_SUBSCRIBE_PER_SUBSCRIBER_ID);
@@ -307,7 +332,7 @@ impl PrometheusService {
                 .inc();
         });
 
-        if let Some(ConfigPrometheus { address }) = config {
+        if let Some(ConfigPrometheus { address, .. }) = config {
             let listener = TcpListener::bind(&address).await?;
             info!("start prometheus server: {address}");
             let task_tracker_clone = task_tracker.clone();
@@ -613,6 +638,34 @@ pub fn incr_client_disconnect<S: AsRef<str>>(subscriber_id: S, reason: &str) {
         .inc();
 }
 
+/// Geyser callbacks timed by [`observe_callback`], named as in `GeyserPlugin`.
+pub const CALLBACK_NAMES: [&str; 14] = [
+    "update_account_from_snapshot",
+    "update_account_for_bank",
+    "notify_end_of_startup",
+    "update_bank_status",
+    "update_slot_status",
+    "notify_transaction_for_bank",
+    "notify_entry_update_parent",
+    "notify_deshred_update_parent",
+    "notify_entry_for_bank",
+    "notify_block_metadata_for_bank",
+    "notify_deshred_transaction",
+    "notify_block_footer",
+    "notify_contact_info",
+    "notify_contact_info_removed",
+];
+
+/// Records how long one geyser callback ran, entry to return (monotonic clock).
+pub fn observe_callback(callback: &str, elapsed: std::time::Duration) {
+    if let Some((_, histogram)) = CALLBACK_DURATION_BY_NAME
+        .iter()
+        .find(|(name, _)| *name == callback)
+    {
+        histogram.observe(elapsed.as_secs_f64());
+    }
+}
+
 /// Kinds accepted by [`observe_message_latency`].
 pub const MESSAGE_LATENCY_KINDS: [&str; 9] = [
     "account",
@@ -626,11 +679,44 @@ pub const MESSAGE_LATENCY_KINDS: [&str; 9] = [
     "block_footer",
 ];
 
-/// Records `now - created_at` for one update of `kind`. Both are wall-clock readings of this
-/// host, so no cross-machine skew; a backwards clock step yields a negative age, which is skipped.
-// ponytail: one shared histogram per kind, observed per update per processed subscriber; if its
-// atomics show up in profiles at hundreds of subscribers, sample (e.g. 1 in 64) instead.
+/// Latency metrics time 1 message in this many. `1` times every message.
+pub const DEFAULT_LATENCY_SAMPLE_RATE: u64 = 64;
+
+static LATENCY_SAMPLE_RATE: AtomicU64 = AtomicU64::new(DEFAULT_LATENCY_SAMPLE_RATE);
+
+/// Sets the 1-in-N rate used by the latency metrics. `0` counts as `1`.
+pub fn set_latency_sample_rate(rate: u64) {
+    LATENCY_SAMPLE_RATE.store(rate.max(1), Ordering::Relaxed);
+}
+
+/// Whether the message stamped `created_at` is in the 1-in-`rate` latency sample.
+///
+/// The decision depends on `created_at` alone, so every stage (callback, encode) and every
+/// client that uses the same rate picks the very same messages, with no flag carried and no
+/// shared counter: their percentiles are directly comparable.
+pub const fn latency_sampled(created_at: &prost_types::Timestamp, rate: u64) -> bool {
+    if rate <= 1 {
+        return true;
+    }
+    let key = (created_at.seconds as u64)
+        .wrapping_mul(1_000_000_000)
+        .wrapping_add(created_at.nanos as u64);
+    // Multiplicative hash: spreads clocks with coarse (e.g. microsecond) resolution too.
+    (key.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 32).is_multiple_of(rate)
+}
+
+/// [`latency_sampled`] at the configured rate.
+pub fn latency_sampled_here(created_at: &prost_types::Timestamp) -> bool {
+    latency_sampled(created_at, LATENCY_SAMPLE_RATE.load(Ordering::Relaxed))
+}
+
+/// Records `now - created_at` for one update of `kind`, if the message is sampled. Both are
+/// wall-clock readings of this host, so no cross-machine skew; a backwards clock step yields a
+/// negative age, which is skipped.
 pub fn observe_message_latency(kind: &str, created_at: &prost_types::Timestamp) {
+    if !latency_sampled_here(created_at) {
+        return;
+    }
     let Some(age) = message_age(created_at, std::time::SystemTime::now()) else {
         return;
     };
@@ -761,5 +847,23 @@ mod message_latency_tests {
         let age = message_age(&past, now).expect("past timestamp has an age");
         assert!((age - 1.5).abs() < 1e-6, "age {age}");
         assert_eq!(message_age(&future, now), None);
+    }
+
+    #[test]
+    fn sampling_is_one_in_n_and_the_same_for_the_same_timestamp() {
+        use super::latency_sampled;
+        let base = SystemTime::now();
+        let stamps: Vec<Timestamp> = (0..100_000u64)
+            .map(|i| Timestamp::from(base + Duration::from_micros(i * 37)))
+            .collect();
+        assert!(stamps.iter().all(|ts| latency_sampled(ts, 1)));
+        let sampled = stamps.iter().filter(|ts| latency_sampled(ts, 64)).count();
+        assert!(
+            (1_200..=1_950).contains(&sampled),
+            "~1/64 of 100k, got {sampled}"
+        );
+        for ts in &stamps[..1000] {
+            assert_eq!(latency_sampled(ts, 64), latency_sampled(&ts.clone(), 64));
+        }
     }
 }

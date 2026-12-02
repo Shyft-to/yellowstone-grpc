@@ -29,6 +29,7 @@ use {
     },
     tonic::transport::channel::ClientTlsConfig,
     yellowstone_grpc_client::GeyserGrpcClient,
+    yellowstone_grpc_geyser::metrics::latency_sampled,
     yellowstone_grpc_proto::prelude::{
         subscribe_update::UpdateOneof, CommitmentLevel, SubscribeRequest,
         SubscribeRequestFilterAccounts, SubscribeRequestFilterBlocksMeta,
@@ -57,6 +58,11 @@ struct Args {
     /// Also subscribe to accounts owned by these programs (base58). Repeatable.
     #[clap(long)]
     account_owner: Vec<String>,
+
+    /// Time 1 update in this many (`1` = all). Use the plugin's `prometheus.latency_sample_rate`
+    /// to time the very same messages the plugin times.
+    #[clap(long, default_value_t = yellowstone_grpc_geyser::metrics::DEFAULT_LATENCY_SAMPLE_RATE)]
+    latency_sample_rate: u64,
 }
 
 const fn kind(update: &UpdateOneof) -> Option<&'static str> {
@@ -178,6 +184,9 @@ async fn main() -> anyhow::Result<()> {
                     continue;
                 };
                 let Some(kind) = kind(oneof) else { continue };
+                if !latency_sampled(&created_at, args.latency_sample_rate) {
+                    continue;
+                }
                 let Ok(created_at) = SystemTime::try_from(created_at) else {
                     continue;
                 };

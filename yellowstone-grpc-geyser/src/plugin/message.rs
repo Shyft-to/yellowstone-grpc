@@ -167,6 +167,7 @@ impl MessageSlot {
         parent: Option<Slot>,
         status: &GeyserSlotStatus,
         bank_id: Option<BankId>,
+        created_at: Timestamp,
     ) -> Self {
         Self {
             slot,
@@ -177,7 +178,7 @@ impl MessageSlot {
             } else {
                 None
             },
-            created_at: Timestamp::from(SystemTime::now()),
+            created_at,
             bank_id,
         }
     }
@@ -234,6 +235,7 @@ impl MessageAccount {
         slot: Slot,
         is_startup: bool,
         bank_id: Option<BankId>,
+        created_at: Timestamp,
     ) -> Self {
         if is_startup {
             assert!(
@@ -241,12 +243,13 @@ impl MessageAccount {
                 "startup account update should have no bank id"
             );
         }
+        let account = MessageAccountInfo::from_geyser(info);
         Self {
-            account: MessageAccountInfo::from_geyser(info),
+            account,
             slot,
             is_startup,
             bank_id,
-            created_at: Timestamp::from(SystemTime::now()),
+            created_at,
         }
     }
 }
@@ -350,11 +353,17 @@ pub struct MessageTransaction {
 }
 
 impl MessageTransaction {
-    pub fn from_geyser(info: &ReplicaTransactionInfoV4<'_>, slot: Slot, bank_id: BankId) -> Self {
+    pub fn from_geyser(
+        info: &ReplicaTransactionInfoV4<'_>,
+        slot: Slot,
+        bank_id: BankId,
+        created_at: Timestamp,
+    ) -> Self {
+        let transaction = MessageTransactionInfo::from_geyser(info);
         Self {
-            transaction: MessageTransactionInfo::from_geyser(info),
+            transaction,
             slot,
-            created_at: Timestamp::from(SystemTime::now()),
+            created_at,
             bank_id,
         }
     }
@@ -446,6 +455,7 @@ impl MessageDeshredTransaction {
     pub fn from_geyser_versioned(
         transaction: ReplicaDeshredTransactionInfoVersions<'_>,
         slot: Slot,
+        created_at: Timestamp,
     ) -> Self {
         let info = match transaction {
             ReplicaDeshredTransactionInfoVersions::V0_0_1(v1) => {
@@ -458,7 +468,7 @@ impl MessageDeshredTransaction {
         Self {
             transaction: info,
             slot,
-            created_at: Timestamp::from(SystemTime::now()),
+            created_at,
         }
     }
 }
@@ -476,7 +486,7 @@ pub struct MessageEntry {
 }
 
 impl MessageEntry {
-    pub fn from_geyser(info: &ReplicaEntryInfoV2, bank_id: BankId) -> Self {
+    pub fn from_geyser(info: &ReplicaEntryInfoV2, bank_id: BankId, created_at: Timestamp) -> Self {
         Self {
             slot: info.slot,
             index: info.index,
@@ -487,7 +497,7 @@ impl MessageEntry {
                 .starting_transaction_index
                 .try_into()
                 .expect("failed convert usize to u64"),
-            created_at: Timestamp::from(SystemTime::now()),
+            created_at,
             bank_id,
         }
     }
@@ -508,7 +518,11 @@ impl Deref for MessageBlockFooter {
 }
 
 impl MessageBlockFooter {
-    pub fn from_geyser(info: &ReplicaBlockFooterInfo<'_>, bank_id: BankId) -> Self {
+    pub fn from_geyser(
+        info: &ReplicaBlockFooterInfo<'_>,
+        bank_id: BankId,
+        created_at: Timestamp,
+    ) -> Self {
         let VersionedBlockFooter::V1(footer) = info.block_footer;
 
         Self {
@@ -531,7 +545,7 @@ impl MessageBlockFooter {
                     .as_ref()
                     .map(convert_to::create_notar_reward_cert),
             },
-            created_at: Timestamp::from(SystemTime::now()),
+            created_at,
         }
     }
 }
@@ -557,7 +571,11 @@ impl DerefMut for MessageBlockMeta {
 }
 
 impl MessageBlockMeta {
-    pub fn from_geyser(info: &ReplicaBlockInfoV5<'_>, bank_id: BankId) -> Self {
+    pub fn from_geyser(
+        info: &ReplicaBlockInfoV5<'_>,
+        bank_id: BankId,
+        created_at: Timestamp,
+    ) -> Self {
         Self {
             block_meta: SubscribeUpdateBlockMeta {
                 parent_slot: info.parent_slot,
@@ -574,7 +592,7 @@ impl MessageBlockMeta {
                 entries_count: info.entry_count,
                 bank_id,
             },
-            created_at: Timestamp::from(SystemTime::now()),
+            created_at,
         }
     }
 
@@ -702,7 +720,7 @@ pub struct MessageEntryUpdateParent {
 }
 
 impl MessageEntryUpdateParent {
-    pub fn from_geyser(info: &ReplicaEntryUpdateParentInfo<'_>) -> Self {
+    pub fn from_geyser(info: &ReplicaEntryUpdateParentInfo<'_>, created_at: Timestamp) -> Self {
         Self {
             update_parent: SubscribeUpdateEntryUpdateParent {
                 slot: info.slot,
@@ -710,7 +728,7 @@ impl MessageEntryUpdateParent {
                 parent_slot: info.parent_slot,
                 parent_block_id: info.parent_block_id.as_ref().to_vec(),
             },
-            created_at: Timestamp::from(SystemTime::now()),
+            created_at,
         }
     }
 }
@@ -722,7 +740,7 @@ pub struct MessageDeshredUpdateParent {
 }
 
 impl MessageDeshredUpdateParent {
-    pub fn from_geyser(info: &ReplicaDeshredUpdateParentInfo<'_>) -> Self {
+    pub fn from_geyser(info: &ReplicaDeshredUpdateParentInfo<'_>, created_at: Timestamp) -> Self {
         Self {
             update_parent: SubscribeUpdateDeshredUpdateParent {
                 slot: info.slot,
@@ -730,7 +748,7 @@ impl MessageDeshredUpdateParent {
                 parent_slot: info.parent_slot,
                 parent_block_id: info.parent_block_id.as_ref().to_vec(),
             },
-            created_at: Timestamp::from(SystemTime::now()),
+            created_at,
         }
     }
 }
@@ -787,7 +805,7 @@ mod tests {
             slot: 10,
             block_footer: footer,
         };
-        MessageBlockFooter::from_geyser(&info, 1)
+        MessageBlockFooter::from_geyser(&info, 1, prost_types::Timestamp::default())
     }
 
     #[test]

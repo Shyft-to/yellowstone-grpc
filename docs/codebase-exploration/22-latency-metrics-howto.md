@@ -1,13 +1,40 @@
 # 22 — Measuring per-message latency with Prometheus
 
-Two histograms. Both start at the same instant: `created_at`, which the plugin stamps inside the Agave geyser
-callback (after converting the event).
+`created_at` is stamped on the **first line of every geyser callback** (`Plugin::with_inner` in
+`plugin/entry.rs`), before any conversion or send. Everything below starts there.
 
-| Metric | Where | Measures | Clock |
+```text
+Agave ─► callback entry = created_at ─► convert ─► send ─► callback returns
+                 │                                              │
+                 ├──────── callback_seconds (on Agave's thread) ┘
+                 │
+                 ├── … geyser_loop ─► client_loop ─► queue ─► encode ┐  message_latency_seconds (plugin)
+                 │                                                    │
+                 └── … ─► compress ─► socket ─► network ─► decode ────┘  client_message_latency_seconds = TOTAL
+```
+
+| Metric | Where | From → to | Clock |
 |---|---|---|---|
-| `yellowstone_grpc_geyser_message_latency_seconds{kind}` | plugin (`/metrics` on `prometheus.address`) | callback → update **encoded for a subscriber** (just before compression and the socket write). Every hop inside the plugin. | one host: no skew |
-| `yellowstone_client_message_latency_seconds{kind}` | `latency` example client (`/metrics` on `--metrics-listen`) | callback → update **decoded by the client**: plugin + network + client decode | two hosts: includes clock offset |
+| **`yellowstone_client_message_latency_seconds{kind}` — TOTAL** | `latency` client (`--metrics-listen`) | callback entry → **decoded by the client**. Everything: callback, plugin queues, filter, encode, compression, socket write, network, client decode | two hosts: includes clock offset (run the client on the validator host for zero offset) |
+| `yellowstone_grpc_geyser_message_latency_seconds{kind}` | plugin (`prometheus.address`) | callback entry → **encoded for a subscriber** (just before compression and the socket write) | one host: no skew |
+| `yellowstone_grpc_geyser_callback_seconds{callback}` | plugin | callback entry → callback return, on Agave's thread (conversion + channel send) | monotonic (`Instant`) |
 | `yellowstone_client_negative_latency_total{kind}` | client | updates that looked like they came from the future (clock offset) | — |
+
+**Sampling (1 in N), like richat-edge's `latency_sample_rate`.** Only sampled messages are timed. Every other
+message pays a hash of `created_at` and nothing more, with no extra clock read and no histogram update.
+
+- **Plugin:** `"prometheus": { "address": "0.0.0.0:8999", "latency_sample_rate": 64 }`. Default 64; `1` times
+  every message. Read at plugin load.
+- **Client:** `--latency-sample-rate 64`, same default.
+- **Same messages everywhere.** The decision is a hash of `created_at` (`metrics::latency_sampled`), stamped
+  once at callback entry. The callback timer, the encode timer and a client using the same rate therefore all time
+  the *same* messages, so their percentiles compare directly. (richat carries the decision along with the
+  message; deriving it from `created_at` needs no new field.)
+- **Counts are a sample:** `_count` ≈ real count / N. Percentiles and means are unaffected. At N = 64, P99.9 needs
+  ≥ 640 000 messages in the window.
+
+Not measurable from the plugin: Agave's own time **before** it calls the callback (Agave passes no timestamp),
+and your application's work **after** it receives the update.
 
 `kind` = `account`, `transaction`, `transaction_status`, `entry`, `slot`, `block_meta`, `block`, `block_footer`,
 `entry_update_parent`.
@@ -25,7 +52,7 @@ once per subscriber that receives it.
 
 ## 1. Build and load the plugin
 
-The code is in `yellowstone-grpc-geyser` (`metrics.rs`, `plugin/filter/message.rs`, `grpc.rs`).
+The code is in `yellowstone-grpc-geyser` (`metrics.rs`, `plugin/entry.rs`, `plugin/message.rs`, `plugin/filter/message.rs`, `grpc.rs`).
 
 ```bash
 cargo build --release -p yellowstone-grpc-geyser
@@ -100,6 +127,12 @@ messages the latency client received, though the plugin metric covers every proc
 -
   sum(rate(yellowstone_grpc_geyser_message_latency_seconds_sum{kind="transaction"}[1m]))
 / sum(rate(yellowstone_grpc_geyser_message_latency_seconds_count{kind="transaction"}[1m]))
+```
+
+Time Agave's thread spends inside each callback, P99:
+
+```promql
+histogram_quantile(0.99, sum by (le, callback) (rate(yellowstone_grpc_geyser_callback_seconds_bucket[1m])))
 ```
 
 Throughput per kind, and the clock-offset alarm (should stay at 0):

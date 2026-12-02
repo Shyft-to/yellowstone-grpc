@@ -840,6 +840,16 @@ impl ConfigGrpcCompression {
 pub struct ConfigPrometheus {
     /// Address of Prometheus service.
     pub address: SocketAddr,
+    /// Latency metrics time 1 message in this many (`1` = every message). The same messages are
+    /// sampled at every stage, and by clients using the same rate.
+    #[serde(default = "ConfigPrometheus::default_latency_sample_rate")]
+    pub latency_sample_rate: u64,
+}
+
+impl ConfigPrometheus {
+    const fn default_latency_sample_rate() -> u64 {
+        crate::metrics::DEFAULT_LATENCY_SAMPLE_RATE
+    }
 }
 
 #[derive(Deserialize)]
