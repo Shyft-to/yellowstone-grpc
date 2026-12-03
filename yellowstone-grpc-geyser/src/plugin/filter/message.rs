@@ -221,11 +221,18 @@ pub struct FilteredUpdate {
 
 impl prost::Message for FilteredUpdate {
     fn encode_raw(&self, buf: &mut impl BufMut) {
-        if self.record_latency {
-            if let Some(kind) = self.message.kind() {
-                metrics::observe_message_latency(kind, &self.created_at);
-            }
-        }
+        // Sampled updates: latency up to here, then how long the encode below takes.
+        let encode_timer = if self.record_latency {
+            self.message
+                .kind()
+                .filter(|_| metrics::latency_sampled_here(&self.created_at))
+                .map(|kind| {
+                    metrics::observe_message_latency(kind, &self.created_at);
+                    (kind, std::time::Instant::now())
+                })
+        } else {
+            None
+        };
         for name in self.filters.iter().map(|filter| filter.as_ref()) {
             encode_key(1u32, WireType::LengthDelimited, buf);
             encode_varint(name.len() as u64, buf);
@@ -233,6 +240,9 @@ impl prost::Message for FilteredUpdate {
         }
         self.message.encode_raw(buf);
         message::encode(11u32, &self.created_at, buf);
+        if let Some((kind, started)) = encode_timer {
+            metrics::observe_encode(kind, started.elapsed());
+        }
     }
 
     fn encoded_len(&self) -> usize {
@@ -2164,6 +2174,7 @@ pub mod tests {
         };
         crate::metrics::set_latency_sample_rate(1); // every message: the encode below must count
         let before = crate::metrics::message_latency_count("block_footer");
+        let encodes_before = crate::metrics::encode_count("block_footer");
         let _ = FilteredUpdate::new(
             FilteredUpdateFilters::new(),
             footer(),
@@ -2187,6 +2198,11 @@ pub mod tests {
             crate::metrics::message_latency_count("block_footer"),
             before + 1,
             "flagged: recorded once per encode"
+        );
+        assert_eq!(
+            crate::metrics::encode_count("block_footer"),
+            encodes_before + 1,
+            "flagged: encode duration recorded once per encode"
         );
     }
 }

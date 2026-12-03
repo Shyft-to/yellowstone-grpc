@@ -138,6 +138,24 @@ lazy_static::lazy_static! {
         .map(|kind| (*kind, MESSAGE_LATENCY.with_label_values(&[*kind])))
         .collect();
 
+    static ref ENCODE_DURATION: HistogramVec = HistogramVec::new(
+        HistogramOpts::new(
+            "yellowstone_grpc_geyser_encode_seconds",
+            "Time tonic spends encoding one update for a live processed subscriber (FilteredUpdate::encode_raw, start to end), by message kind. message_latency_seconds stops where this starts"
+        )
+        .buckets(vec![
+            0.000_001, 0.000_002_5, 0.000_005, 0.000_01, 0.000_025, 0.000_05, 0.000_1,
+            0.000_25, 0.000_5, 0.001, 0.002_5, 0.005, 0.01, 0.05, 0.1, 0.5, 1.0,
+        ]),
+        &["kind"]
+    ).unwrap();
+
+    // Resolved once, like MESSAGE_LATENCY_BY_KIND.
+    static ref ENCODE_DURATION_BY_KIND: Vec<(&'static str, Histogram)> = MESSAGE_LATENCY_KINDS
+        .iter()
+        .map(|kind| (*kind, ENCODE_DURATION.with_label_values(&[*kind])))
+        .collect();
+
     static ref CALLBACK_DURATION: HistogramVec = HistogramVec::new(
         HistogramOpts::new(
             "yellowstone_grpc_geyser_callback_seconds",
@@ -302,6 +320,7 @@ impl PrometheusService {
             register!(GRPC_CLIENT_DISCONNECTS);
             register!(MESSAGE_LATENCY);
             register!(CALLBACK_DURATION);
+            register!(ENCODE_DURATION);
             register!(PRE_ENCODED_CACHE_HIT);
             register!(PRE_ENCODED_CACHE_MISS);
             register!(GRPC_CONCURRENT_SUBSCRIBE_PER_SUBSCRIBER_ID);
@@ -723,6 +742,21 @@ pub fn observe_message_latency(kind: &str, created_at: &prost_types::Timestamp) 
     if let Some((_, histogram)) = MESSAGE_LATENCY_BY_KIND.iter().find(|(k, _)| *k == kind) {
         histogram.observe(age);
     }
+}
+
+/// Records how long encoding one update of `kind` took. The caller decides sampling: it times
+/// only updates for which [`observe_message_latency`] was called.
+pub fn observe_encode(kind: &str, elapsed: std::time::Duration) {
+    if let Some((_, histogram)) = ENCODE_DURATION_BY_KIND.iter().find(|(k, _)| *k == kind) {
+        histogram.observe(elapsed.as_secs_f64());
+    }
+}
+
+#[cfg(test)]
+pub fn encode_count(kind: &str) -> u64 {
+    ENCODE_DURATION
+        .with_label_values(&[kind])
+        .get_sample_count()
 }
 
 /// Seconds from `created_at` to `now`, or `None` if `created_at` is invalid or later than `now`.
