@@ -7,6 +7,7 @@ pub mod contact_info;
 pub mod file_watcher;
 pub mod geyser_subscriber;
 pub mod grpc;
+pub mod handoff;
 pub mod metered;
 pub mod metrics;
 pub mod plugin;

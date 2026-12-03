@@ -138,6 +138,25 @@ lazy_static::lazy_static! {
         .map(|kind| (*kind, MESSAGE_LATENCY.with_label_values(&[*kind])))
         .collect();
 
+    static ref HANDOFF_LATENCY: HistogramVec = HistogramVec::new(
+        HistogramOpts::new(
+            "yellowstone_grpc_geyser_message_handoff_latency_seconds",
+            "Time from the geyser callback (created_at) to tonic handing the frame that holds the update to h2, for a live processed subscriber, by message kind. Covers the whole plugin pipeline, encode and tonic's buffering; not h2's socket write"
+        )
+        .buckets(vec![
+            0.000_005, 0.000_01, 0.000_015, 0.000_02, 0.000_025, 0.000_03, 0.000_04, 0.000_05,
+            0.000_075, 0.000_1, 0.000_15, 0.000_25, 0.000_5, 0.001, 0.002_5, 0.005, 0.01,
+            0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 5.0,
+        ]),
+        &["kind"]
+    ).unwrap();
+
+    // Resolved once, like MESSAGE_LATENCY_BY_KIND.
+    static ref HANDOFF_LATENCY_BY_KIND: Vec<(&'static str, Histogram)> = MESSAGE_LATENCY_KINDS
+        .iter()
+        .map(|kind| (*kind, HANDOFF_LATENCY.with_label_values(&[*kind])))
+        .collect();
+
     static ref ENCODE_DURATION: HistogramVec = HistogramVec::new(
         HistogramOpts::new(
             "yellowstone_grpc_geyser_encode_seconds",
@@ -321,6 +340,7 @@ impl PrometheusService {
             register!(MESSAGE_LATENCY);
             register!(CALLBACK_DURATION);
             register!(ENCODE_DURATION);
+            register!(HANDOFF_LATENCY);
             register!(PRE_ENCODED_CACHE_HIT);
             register!(PRE_ENCODED_CACHE_MISS);
             register!(GRPC_CONCURRENT_SUBSCRIBE_PER_SUBSCRIBER_ID);
@@ -755,6 +775,55 @@ pub fn observe_encode(kind: &str, elapsed: std::time::Duration) {
 #[cfg(test)]
 pub fn encode_count(kind: &str) -> u64 {
     ENCODE_DURATION
+        .with_label_values(&[kind])
+        .get_sample_count()
+}
+
+thread_local! {
+    /// Sampled updates encoded on this thread whose frame has not reached h2 yet. See
+    /// `crate::handoff`.
+    static AWAITING_HANDOFF: std::cell::RefCell<Vec<(&'static str, prost_types::Timestamp)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Bounds [`AWAITING_HANDOFF`] if updates are encoded outside a timed body (tests, other paths).
+const AWAITING_HANDOFF_MAX: usize = 4_096;
+
+/// Queues a sampled update just encoded by tonic, to be timed when its frame is handed to h2.
+pub fn await_handoff(kind: &'static str, created_at: prost_types::Timestamp) {
+    AWAITING_HANDOFF.with_borrow_mut(|awaiting| {
+        if awaiting.len() < AWAITING_HANDOFF_MAX {
+            awaiting.push((kind, created_at));
+        }
+    });
+}
+
+/// Forgets updates queued outside a timed body, before polling one.
+pub fn clear_awaiting_handoff() {
+    AWAITING_HANDOFF.with_borrow_mut(Vec::clear);
+}
+
+/// Records `now - created_at` for every queued update: their frame was just handed to h2.
+pub fn observe_handoff() {
+    AWAITING_HANDOFF.with_borrow_mut(|awaiting| {
+        if awaiting.is_empty() {
+            return;
+        }
+        let now = std::time::SystemTime::now();
+        for (kind, created_at) in awaiting.drain(..) {
+            let Some(age) = message_age(&created_at, now) else {
+                continue;
+            };
+            if let Some((_, histogram)) = HANDOFF_LATENCY_BY_KIND.iter().find(|(k, _)| *k == kind) {
+                histogram.observe(age);
+            }
+        }
+    });
+}
+
+#[cfg(test)]
+pub fn handoff_count(kind: &str) -> u64 {
+    HANDOFF_LATENCY
         .with_label_values(&[kind])
         .get_sample_count()
 }

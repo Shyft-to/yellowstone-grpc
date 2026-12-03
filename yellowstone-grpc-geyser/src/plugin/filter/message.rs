@@ -242,6 +242,7 @@ impl prost::Message for FilteredUpdate {
         message::encode(11u32, &self.created_at, buf);
         if let Some((kind, started)) = encode_timer {
             metrics::observe_encode(kind, started.elapsed());
+            metrics::await_handoff(kind, self.created_at);
         }
     }
 

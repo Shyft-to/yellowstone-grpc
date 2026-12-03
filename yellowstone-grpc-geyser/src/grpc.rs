@@ -10,6 +10,7 @@ use {
         contact_info::{self, ContactInfoState},
         file_watcher::FileWatcher,
         geyser_subscriber::{BankSpan, ReplayCut, ReplayPhase},
+        handoff::HandoffTimingLayer,
         metered::PrometheusMeteredManager,
         metrics::{
             self, incr_grpc_method_call_count, observe_subscriber_queue_size,
@@ -2460,8 +2461,11 @@ impl GrpcService {
 
         let metered_man = PrometheusMeteredManager.stack(maybe_billing_metered_man);
 
+        // Innermost, right around tonic's encoder: times sampled updates up to the hand-off to h2.
+        let handoff_timed_svc = HandoffTimingLayer.named_layer(service);
+
         let metered_svc = MeteredBandwidthLayer::new(metered_man, traffic_reporting_threshold)
-            .named_layer(service);
+            .named_layer(handoff_timed_svc);
 
         let ratelimiter = OptionalHttpInterceptor::from_option(
             method_ratelimit_config.as_ref().map(|ratelimit| {
